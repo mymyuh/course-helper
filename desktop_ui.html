@@ -128,6 +128,26 @@
   button.danger:hover:not(:disabled) { background: var(--red-dark); }
   button.primary:disabled, button.danger:disabled { background: #9ca3af; cursor: default; box-shadow: none; }
   button.small { padding: 7px 15px; font-size: 13px; }
+  button.ghost {
+    border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 8px;
+    padding: 7px 15px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  button.ghost:hover:not(:disabled) { background: #f1f5f9; }
+  button.ghost:disabled { color: #94a3b8; cursor: default; }
+  .login-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .login-badge {
+    display: inline-flex; align-items: center; gap: 7px; padding: 5px 13px;
+    border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    color: #475569; background: #f1f5f9; border: 1px solid #e2e8f0;
+  }
+  .login-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+  .login-badge.ok { color: #15803d; background: #dcfce7; border-color: #bbf7d0; }
+  .login-badge.ok .dot { background: #16a34a; }
+  .login-badge.no { color: #b91c1c; background: #fee2e2; border-color: #fecaca; }
+  .login-badge.no .dot { background: #dc2626; }
+  .login-badge.wait { color: #1d4ed8; background: #dbeafe; border-color: #bfdbfe; }
+  .login-badge.wait .dot { background: #2563eb; animation: pulse 1.1s ease-in-out infinite; }
+  .login-note { margin-top: 10px; line-height: 1.6; }
   kbd {
     margin-left: 5px; padding: 1px 5px; border-radius: 4px; font-size: 10.5px;
     font-family: Consolas, monospace;
@@ -210,7 +230,21 @@
 <main>
   <section class="card">
     <div class="card-head">
-      <div class="step-title"><span class="step-no">1</span>API 配置</div>
+      <div class="step-title"><span class="step-no">1</span>洛谷账号</div>
+      <div class="hint">访问团队题单与提交代码需要使用你自己的洛谷账号</div>
+    </div>
+    <div class="login-line">
+      <span class="login-badge wait" id="loginBadge"><span class="dot"></span><span id="loginText">尚未检测</span></span>
+      <button type="button" class="primary small" id="loginBtn">登录洛谷</button>
+      <button type="button" class="ghost" id="checkLoginBtn">刷新状态</button>
+      <span class="status-text info" id="loginMsg"></span>
+    </div>
+    <div class="hint login-note">首次使用（或登录失效）时点「登录洛谷」，会弹出一个浏览器窗口：在里面输入洛谷账号密码或扫码登录，看到页面右上角显示你的用户名后会自动保存，窗口可自行关闭。登录状态只保存在本机，不会上传到任何地方。</div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div class="step-title"><span class="step-no">2</span>API 配置</div>
       <div class="hint">密钥只保存在本机，不会上传到其他地方</div>
     </div>
     <div class="field">
@@ -246,7 +280,7 @@
 
   <section class="card">
     <div class="card-head">
-      <div class="step-title"><span class="step-no">2</span>题单链接</div>
+      <div class="step-title"><span class="step-no">3</span>题单链接</div>
       <div class="hint">每行一个题单链接或 7 位题单编号，修改后自动保存</div>
     </div>
     <textarea class="links" id="links" spellcheck="false"
@@ -259,7 +293,7 @@
   <section class="card">
     <div class="progress-head">
       <div class="progress-left">
-        <div class="step-title"><span class="step-no">3</span>运行进度</div>
+        <div class="step-title"><span class="step-no">4</span>运行进度</div>
         <div class="summary" id="summary"></div>
       </div>
       <div class="actions">
@@ -287,8 +321,14 @@ const apiStatus = document.getElementById('apiStatus');
 const linksInput = document.getElementById('links');
 const linksStatus = document.getElementById('linksStatus');
 const saveApiBtn = document.getElementById('saveApiBtn');
+const loginBadge = document.getElementById('loginBadge');
+const loginText = document.getElementById('loginText');
+const loginBtn = document.getElementById('loginBtn');
+const checkLoginBtn = document.getElementById('checkLoginBtn');
+const loginMsg = document.getElementById('loginMsg');
 
 let board = { rows: [], running: null, busy: false, stopping: false };
+let loginState = { logged_in: null, name: '', login_running: false, checking: false, message: '' };
 let apiHasKey = false;
 let apiKeyMasked = '';
 let linksTimer = null;
@@ -365,8 +405,27 @@ function updatePill(rows) {
   }
 }
 
+function renderLogin() {
+  const l = loginState || {};
+  let cls = 'wait', text = '尚未检测';
+  if (l.login_running) { cls = 'wait'; text = '等待浏览器登录…'; }
+  else if (l.checking) { cls = 'wait'; text = '检测登录状态…'; }
+  else if (l.logged_in === true) { cls = 'ok'; text = '已登录' + (l.name ? '：' + l.name : ''); }
+  else if (l.logged_in === false) { cls = 'no'; text = '未登录'; }
+  loginBadge.className = 'login-badge ' + cls;
+  loginText.textContent = text;
+  loginBtn.disabled = !!l.login_running || !!board.busy;
+  loginBtn.textContent = l.login_running ? '等待登录中…' : '登录洛谷';
+  checkLoginBtn.disabled = !!l.login_running || !!l.checking || !!board.busy;
+  checkLoginBtn.textContent = (l.checking && !l.login_running) ? '检测中…' : '刷新状态';
+  loginMsg.textContent = l.message || '';
+  loginMsg.className = 'status-text ' + (
+    l.logged_in === false ? 'err' : (l.logged_in === true && !l.login_running ? 'ok' : 'info'));
+}
+
 function render() {
   refreshButtonLabels();
+  renderLogin();
   const rows = board.rows || [];
   updatePill(rows);
   if (!rows.length) {
@@ -402,8 +461,50 @@ async function refresh() {
   try {
     const res = await fetch('/api/board', { cache: 'no-store' });
     board = await res.json();
+    if (board.login) loginState = board.login;
     render();
   } catch (e) { /* server unavailable */ }
+}
+
+async function refreshLogin() {
+  try {
+    const res = await fetch('/api/luogu?refresh=1', { cache: 'no-store' });
+    const data = await res.json();
+    loginState = data;
+    renderLogin();
+    return data;
+  } catch (e) {
+    return loginState;
+  }
+}
+
+async function loginNow() {
+  if (board.busy) return;
+  setStatus(loginMsg, '正在打开浏览器…', 'info');
+  try {
+    const res = await fetch('/api/luogu/login', { method: 'POST' });
+    const data = await res.json();
+    if (!data.ok) {
+      loginState = Object.assign({}, loginState, data);
+      renderLogin();
+      if (data.error) setStatus(loginMsg, data.error, 'err');
+      refresh();
+      return;
+    }
+    loginState = data;
+    if (data.state) { board = data.state; }
+    render();
+  } catch (e) {
+    setStatus(loginMsg, '启动登录失败，请重试', 'err');
+  }
+  refresh();
+}
+
+async function refreshLoginClick() {
+  setStatus(loginMsg, '正在检测洛谷登录状态…', 'info');
+  loginState = Object.assign({}, loginState, { checking: true });
+  renderLogin();
+  await refreshLogin();
 }
 
 async function loadInitial() {
@@ -431,6 +532,7 @@ async function loadInitial() {
     if (!linksInput.value) linksInput.value = data.text || '';
     setStatus(linksStatus, linksInput.value.trim() ? '已载入' : '', 'info');
   } catch (e) {}
+  refreshLogin();
   refresh();
 }
 
@@ -514,7 +616,25 @@ linksInput.addEventListener('input', () => {
 async function startNow() {
   if (board.busy) return;
   clearTimeout(linksTimer);
-  // 先确保 API 配置有效
+  // 0) 先确认洛谷登录状态
+  if (loginState.logged_in !== true) {
+    setStatus(loginMsg, '正在确认洛谷登录状态…', 'info');
+    await refreshLogin();
+  }
+  if (loginState.login_running) {
+    setStatus(loginMsg, '正在登录洛谷，请先在弹出的浏览器窗口中完成登录', 'info');
+    return;
+  }
+  if (loginState.logged_in === false) {
+    setStatus(loginMsg, '请先点击「登录洛谷」，在弹出的浏览器窗口登录后再开始运行', 'err');
+    loginBtn.focus();
+    return;
+  }
+  if (loginState.logged_in !== true) {
+    setStatus(loginMsg, '无法确认洛谷登录状态，请点击「登录洛谷」或「刷新状态」后再试', 'err');
+    return;
+  }
+  // 1) 确保 API 配置有效
   const key = apiKeyInput.value.trim();
   if (!apiHasKey && !key) {
     setStatus(apiStatus, '请先填写 API Key', 'err');
@@ -534,7 +654,10 @@ async function startNow() {
     const res = await fetch('/api/start', { method: 'POST' });
     const data = await res.json();
     if (data.state) { board = data.state; render(); }
-    if (!data.started && !board.busy) {
+    if (data.error) {
+      setStatus(linksStatus, data.error, 'err');
+      if (/登录/.test(data.error)) setStatus(loginMsg, data.error, 'err');
+    } else if (!data.started && !board.busy) {
       setStatus(linksStatus, '没有待运行的题单（已完成或正在运行）', 'info');
     }
   } catch (e) {}
@@ -573,6 +696,8 @@ document.getElementById('eyeBtn').addEventListener('click', () => {
   apiKeyInput.type = isPwd ? 'text' : 'password';
   document.getElementById('eyeBtn').textContent = isPwd ? '隐藏' : '显示';
 });
+loginBtn.addEventListener('click', loginNow);
+checkLoginBtn.addEventListener('click', refreshLoginClick);
 saveApiBtn.addEventListener('click', saveApi);
 apiKeyInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });
 document.getElementById('apiBase').addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });

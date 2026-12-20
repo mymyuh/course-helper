@@ -6,7 +6,8 @@
 
 ## 功能
 
-- **桌面窗口**：API 配置（服务商 / API Key / 模型 / 接口地址）+ 题单链接输入 + 每题进度条 + 开始/停止按钮
+- **桌面窗口**：洛谷账号登录 + API 配置（服务商 / API Key / 模型 / 接口地址）+ 题单链接输入 + 每题进度条 + 开始/停止按钮
+- **洛谷登录**：软件内一键「登录洛谷」，弹出浏览器登录后自动保存登录态并显示当前昵称；未登录 / 登录失效时会明确提示并拦截开始运行
 - **服务商**：阿里云百炼（DashScope）、DeepSeek 官方、硅基流动、自定义 OpenAI 兼容接口
 - **题单展开**：支持 `https://www.luogu.com.cn/training/xxxxxxx` 或 7 位题单编号
 - **任务本模式**：把链接粘贴到 `taskbook.txt`，面板自动生成进度条；删除链接即移除对应进度条
@@ -25,8 +26,9 @@ python -m playwright install chromium
 python desktop_app.py
 ```
 
-首次使用先在窗口里填写 API Key 并选择服务商，点击「保存 API」；登录态通过
-`python luogu_main.py --login` 保存到本地浏览器配置目录。
+首次使用先在窗口里点击「登录洛谷」，在弹出的浏览器中完成洛谷账号登录（登录态保存在本机
+`%LOCALAPPDATA%\LocalJudgeAgent\luogu-profile`，不会上传）；再填写 API Key 并选择服务商，点击「保存 API」。
+也可以在命令行执行 `python luogu_main.py --login` 完成登录。
 
 ## 目录结构
 

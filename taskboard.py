@@ -94,6 +94,170 @@ def kill_process_tree(proc):
         pass
 
 
+class LoginManager:
+    """Tracks the Luogu login session stored in the persistent Playwright profile."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.logged_in = None        # True / False / None (not checked yet)
+        self.name = ""
+        self.login_running = False
+        self.login_proc = None
+        self.checking = False
+        self.checked_at = 0.0
+        self.message = ""
+
+    def _snapshot_locked(self):
+        return {
+            "logged_in": self.logged_in,
+            "name": self.name,
+            "login_running": self.login_running,
+            "checking": self.checking,
+            "message": self.message,
+            "checked_at": self.checked_at,
+        }
+
+    def public(self):
+        with self.lock:
+            return self._snapshot_locked()
+
+    def mark_logged_out(self, message="洛谷账号未登录或登录已失效，请点击「登录洛谷」重新登录"):
+        with self.lock:
+            self.logged_in = False
+            self.name = ""
+            self.checked_at = time.time()
+            self.message = message
+
+    def check(self, refresh=False, timeout=90):
+        """Probe the persistent profile in a headless child process."""
+        with self.lock:
+            if self.login_running:
+                return self._snapshot_locked()
+            already = self.checking
+            if not already:
+                if (not refresh and self.logged_in is not None
+                        and time.time() - self.checked_at < 30):
+                    return self._snapshot_locked()
+                if BOARD.worker_alive:
+                    return self._snapshot_locked()
+                self.checking = True
+        if already:
+            deadline = time.time() + 60
+            while time.time() < deadline:
+                with self.lock:
+                    if not self.checking:
+                        return self._snapshot_locked()
+                time.sleep(0.25)
+            return self.public()
+
+        info = {"logged_in": None, "name": ""}
+        message = ""
+        try:
+            proc = subprocess.Popen(
+                [PY, "-u", str(ROOT / "luogu_main.py"), "--check-login", "--json"],
+                cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace", env=CHILD_ENV,
+                **session_kwargs(),
+            )
+            try:
+                out, _ = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                kill_process_tree(proc)
+                out = ""
+                message = "检测登录状态超时，请点击「刷新状态」重试"
+            for line in (out or "").splitlines():
+                if line.startswith("LUOGU_LOGIN_STATUS:"):
+                    try:
+                        info = json.loads(line.split(":", 1)[1])
+                    except Exception:
+                        pass
+            if info.get("logged_in") is None and not message:
+                message = "检测登录状态失败，请点击「刷新状态」重试"
+        except Exception as exc:  # noqa: BLE001
+            message = f"检测登录状态失败: {exc}"
+        logged = info.get("logged_in")
+        name = str(info.get("name") or "")
+        with self.lock:
+            self.checking = False
+            self.checked_at = time.time()
+            if logged is not None:
+                self.logged_in = bool(logged)
+                self.name = name if logged else ""
+                self.message = "" if logged else "尚未登录洛谷，请点击「登录洛谷」完成登录"
+            elif message:
+                self.message = message
+            result = self._snapshot_locked()
+        log(f"login check: logged_in={result['logged_in']} name={result['name']!r} "
+            f"msg={result['message']!r}")
+        return result
+
+    def check_async(self):
+        with self.lock:
+            if self.checking or self.login_running or BOARD.worker_alive:
+                return
+        threading.Thread(target=self.check, kwargs={"refresh": True}, daemon=True).start()
+
+    def start_login(self):
+        with self.lock:
+            if self.login_running:
+                return {"ok": True, "started": False, **self._snapshot_locked()}
+            if BOARD.worker_alive:
+                return {"ok": False, "started": False,
+                        "error": "任务正在运行，请先点「停止」再重新登录",
+                        **self._snapshot_locked()}
+            self.login_running = True
+            self.logged_in = None
+            self.message = "正在打开浏览器，请在弹出的窗口中完成洛谷登录…"
+        try:
+            proc = subprocess.Popen(
+                [PY, "-u", str(ROOT / "luogu_main.py"), "--login"],
+                cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", env=CHILD_ENV,
+                **session_kwargs(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            with self.lock:
+                self.login_running = False
+                self.logged_in = False
+                self.checked_at = time.time()
+                self.message = f"无法启动登录浏览器: {exc}"
+            return {"ok": False, "started": False, "error": self.message, **self.public()}
+        with self.lock:
+            self.login_proc = proc
+        threading.Thread(target=self._watch_login, args=(proc,), daemon=True).start()
+        log(f"login started pid={proc.pid}")
+        return {"ok": True, "started": True, **self.public()}
+
+    def _watch_login(self, proc):
+        out = ""
+        try:
+            out, _ = proc.communicate(timeout=660)
+        except Exception:  # noqa: BLE001
+            kill_process_tree(proc)
+        rc = proc.returncode
+        with self.lock:
+            self.login_running = False
+            self.login_proc = None
+        log(f"login finished rc={rc} out={(out or '')[-200:]!r}")
+        if rc == 0:
+            with self.lock:
+                self.logged_in = True
+                self.checked_at = time.time()
+                self.message = "已登录洛谷，可以开始运行了"
+            try:
+                self.check(refresh=True)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            with self.lock:
+                self.logged_in = False
+                self.checked_at = time.time()
+                self.message = "登录未完成（浏览器窗口被关闭或超时），请重新点击「登录洛谷」"
+
+
+LOGIN = LoginManager()
+
+
 class Board:
     def __init__(self):
         self.lock = threading.RLock()
@@ -351,7 +515,13 @@ class Board:
         if bench is None or not bench.is_file():
             if self.stop_requested:
                 return True
-            self._update(tid, status="failed", detail=last_err[:200], finished_at=now_str())
+            if "登录" in last_err or "LOGIN" in last_err.upper():
+                LOGIN.mark_logged_out("洛谷账号未登录或登录已失效：请点击「登录洛谷」重新登录后再开始运行")
+                self._update(tid, status="failed",
+                             detail="未登录洛谷或登录已失效：请点击「登录洛谷」后重新开始",
+                             finished_at=now_str())
+            else:
+                self._update(tid, status="failed", detail=last_err[:200], finished_at=now_str())
             return False
         data = json.loads(bench.read_text(encoding="utf-8"))
         total = len(data.get("problems") or [])
@@ -380,6 +550,7 @@ class Board:
         self._track_proc(proc)
         idx = 0
         done = 0
+        login_lost = False
         try:
             for line in proc.stdout:
                 if self.stop_requested:
@@ -405,6 +576,10 @@ class Board:
                     self._update(tid, done=min(done, total), detail=f"第 {idx} 题未通过")
                 elif "[OJ] CAPTCHA_SKIPPED" in line:
                     self._update(tid, detail=f"第 {idx} 题遇到验证码，已跳过")
+                elif ("BATCH_PAUSED_LOGIN_REQUIRED" in line
+                        or "LUOGU_LOGIN_REQUIRED" in line):
+                    login_lost = True
+                    self._update(tid, detail="洛谷登录已失效，正在中止…")
         finally:
             if self.stop_requested:
                 kill_process_tree(proc)
@@ -413,6 +588,12 @@ class Board:
             self._untrack_proc(proc)
         if self.stop_requested:
             return True
+        if login_lost:
+            LOGIN.mark_logged_out("洛谷登录已失效：请点击「登录洛谷」重新登录后再开始运行")
+            self._update(tid, status="failed",
+                         detail="洛谷登录已失效：请点击「登录洛谷」重新登录后点开始运行",
+                         finished_at=now_str())
+            return False
 
         # 3) read the real result from the newest batch_record.json
         new_dirs = []
@@ -475,6 +656,7 @@ class Board:
                 "paused": self.auto_paused,
                 "book": str(BOOK),
                 "time": now_str(),
+                "login": LOGIN.public(),
             }
 
 
@@ -724,12 +906,19 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
         if path in ("/", "/index.html"):
             self._send(200, PAGE_TEMPLATE, "text/html; charset=utf-8")
         elif path == "/api/board":
             BOARD.scan()
+            if LOGIN.logged_in is None:
+                LOGIN.check_async()
             self._send(200, json.dumps(BOARD.snapshot(), ensure_ascii=False))
+        elif path == "/api/luogu":
+            info = LOGIN.public()
+            if "refresh=1" in query or LOGIN.logged_in is None:
+                info = LOGIN.check(refresh=("refresh=1" in query))
+            self._send(200, json.dumps({"ok": True, **info}, ensure_ascii=False))
         elif path == "/api/config":
             self._send(200, json.dumps(_public_config(), ensure_ascii=False))
         elif path == "/api/links":
@@ -751,9 +940,26 @@ class Handler(BaseHTTPRequestHandler):
             payload = {}
         if path == "/api/start":
             BOARD.scan()
+            info = LOGIN.public()
+            if info["login_running"]:
+                self._send(200, json.dumps({
+                    "ok": False, "started": False,
+                    "error": "正在登录洛谷，请先在弹出的浏览器窗口中完成登录",
+                    "state": BOARD.snapshot()}, ensure_ascii=False))
+                return
+            if info["logged_in"] is False:
+                self._send(200, json.dumps({
+                    "ok": False, "started": False,
+                    "error": "洛谷账号未登录或登录已失效，请先点击「登录洛谷」完成登录",
+                    "state": BOARD.snapshot()}, ensure_ascii=False))
+                return
             started = BOARD.start()
             self._send(200, json.dumps({"ok": True, "started": bool(started),
                                         "state": BOARD.snapshot()}, ensure_ascii=False))
+        elif path == "/api/luogu/login":
+            result = LOGIN.start_login()
+            result["state"] = BOARD.snapshot()
+            self._send(200, json.dumps(result, ensure_ascii=False))
         elif path == "/api/stop":
             stopped = BOARD.stop()
             self._send(200, json.dumps({"ok": True, "stopping": bool(stopped),

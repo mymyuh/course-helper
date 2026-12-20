@@ -3,8 +3,10 @@
 
 import argparse
 import hashlib
+import json
 import os
 import re
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -49,22 +51,61 @@ def playwright_api():
     return sync_playwright
 
 
-def open_context(playwright):
+def open_context(playwright, headless=False):
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     try:
         return playwright.chromium.launch_persistent_context(
-            str(PROFILE_DIR), headless=False, viewport={"width": 1400, "height": 900}
+            str(PROFILE_DIR), headless=headless, viewport={"width": 1400, "height": 900}
         )
     except Exception as exc:
-        raise MainSiteError(f"Unable to start headed Chromium: {exc}") from exc
+        raise MainSiteError(f"Unable to start Chromium: {exc}") from exc
+
+
+def current_user(page):
+    """Return the logged-in Luogu user dict from the page, or None when signed out."""
+    try:
+        return page.evaluate(
+            "() => { const el = document.querySelector('script#lentille-context');"
+            " if (!el) return null;"
+            " try { const j = JSON.parse(el.textContent); return (j && j.user) || null; }"
+            " catch (e) { return null; } }"
+        )
+    except Exception:
+        return None
+
+
+def user_display_name(user):
+    if not isinstance(user, dict):
+        return ""
+    for key in ("name", "nickname", "username", "uname"):
+        value = str(user.get(key) or "").strip()
+        if value:
+            return value
+    uid = user.get("uid") or user.get("id")
+    return f"UID {uid}" if uid else ""
 
 
 def login_detected(page):
-    login_controls = page.get_by_text(re.compile(r"^(登录|Login)$"))
-    if login_controls.count() and login_controls.first.is_visible():
+    try:
+        login_link = page.locator('a[href="/auth/login"]')
+        if login_link.count() and login_link.first.is_visible():
+            return False
+    except Exception:
+        pass
+    user = current_user(page)
+    if isinstance(user, dict) and (user.get("uid") or user_display_name(user)):
+        return True
+    try:
+        login_controls = page.get_by_text(re.compile(r"^(登录|Login)$"))
+        if login_controls.count() and login_controls.first.is_visible():
+            return False
+    except Exception:
+        pass
+    try:
+        user_links = page.locator('a[href^="/user/"]')
+        return any(user_links.nth(index).is_visible() for index in range(user_links.count()))
+    except Exception:
         return False
-    user_links = page.locator('a[href^="/user/"]')
-    return any(user_links.nth(index).is_visible() for index in range(user_links.count()))
 
 
 def login():
@@ -76,35 +117,56 @@ def login():
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(HOME_URL, wait_until="domcontentloaded", timeout=30000)
             if not login_detected(page):
-                print("[Luogu] Complete login in the opened browser (auto-detected).")
+                print("[Luogu] 请在弹出的浏览器窗口中登录洛谷账号（登录成功后会自动保存）…", flush=True)
                 deadline = time.time() + 600
-                while time.time() < deadline:
-                    page.wait_for_timeout(1500)
-                    if login_detected(page):
-                        break
-                else:
-                    raise MainSiteError("Login timed out after 5 minutes.")
-                page.wait_for_timeout(1500)
+                try:
+                    while time.time() < deadline:
+                        page.wait_for_timeout(1500)
+                        if login_detected(page):
+                            break
+                    else:
+                        raise MainSiteError("Login timed out after 5 minutes.")
+                    page.wait_for_timeout(2000)
+                except MainSiteError:
+                    raise
+                except Exception as exc:
+                    raise MainSiteError("登录窗口已关闭，登录未完成。") from exc
             if not login_detected(page):
                 raise MainSiteError("Login could not be confirmed.")
-            print("[Luogu] Login session saved.")
+            name = user_display_name(current_user(page)) or "已登录"
+            print(f"[Luogu] Login session saved ({name}).", flush=True)
         finally:
             context.close()
 
 
-def check_login():
+def get_login_status(headless=True):
+    """Probe the persistent browser profile and return {logged_in, name}."""
     require_gui()
     sync_playwright = playwright_api()
     with sync_playwright() as playwright:
-        context = open_context(playwright)
+        context = open_context(playwright, headless=headless)
         try:
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(HOME_URL, wait_until="domcontentloaded", timeout=30000)
-            if not login_detected(page):
-                raise MainSiteError("Luogu login session is not available.")
-            print("[Luogu] Persistent login session confirmed.")
+            try:
+                page.wait_for_timeout(1800)
+            except Exception:
+                pass
+            logged = login_detected(page)
+            user = current_user(page) if logged else None
+            return {"logged_in": bool(logged), "name": user_display_name(user)}
         finally:
             context.close()
+
+
+def check_login(json_output=False):
+    info = get_login_status(headless=True)
+    if json_output:
+        print("LUOGU_LOGIN_STATUS:" + json.dumps(info, ensure_ascii=False), flush=True)
+    if not info["logged_in"]:
+        raise MainSiteError("Luogu login session is not available.")
+    name = info.get("name") or ""
+    print(f"[Luogu] Persistent login session confirmed{f' ({name})' if name else ''}.", flush=True)
 
 
 def save_debug(page, debug_dir, name):
@@ -524,6 +586,8 @@ def main():
     parser.add_argument("--dry-fill", action="store_true",
                         help="select C++17 and verify editor fill without submitting")
     parser.add_argument("--debug-dir", type=Path, default=Path("browser_debug"))
+    parser.add_argument("--json", action="store_true",
+                        help="with --check-login: print one machine-readable status line")
     args = parser.parse_args()
     if args.dry_fill and not args.inspect:
         parser.error("--dry-fill requires --inspect")
@@ -531,7 +595,7 @@ def main():
         if args.login:
             login()
         elif args.check_login:
-            check_login()
+            check_login(json_output=args.json)
         else:
             if not args.code or not args.code.is_file():
                 parser.error("--inspect requires an existing --code file")

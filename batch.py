@@ -90,16 +90,10 @@ def system_preflight(real_oj=False):
     if shutil.disk_usage(ROOT).free < MIN_FREE_BYTES:
         raise BatchSystemError("less than 512 MiB disk space remains")
     if real_oj:
-        while True:
-            checked = subprocess.run([sys.executable, "luogu_main.py", "--check-login"], cwd=ROOT,
-                                     capture_output=True, text=True, check=False)
-            if not checked.returncode and "Persistent login session confirmed" in checked.stdout:
-                break
-            print("=" * 60)
-            print("LUOGU LOGIN REQUIRED")
-            print("Log in using the persistent Luogu browser, then press Enter.")
-            print("=" * 60)
-            input()
+        checked = subprocess.run([sys.executable, "luogu_main.py", "--check-login"], cwd=ROOT,
+                                 capture_output=True, text=True, check=False)
+        if checked.returncode != 0 or "Persistent login session confirmed" not in (checked.stdout or ""):
+            raise LoginRequired("LUOGU_LOGIN_REQUIRED")
 
 
 def unique_batch_dir(name):

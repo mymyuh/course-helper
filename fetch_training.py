@@ -36,9 +36,11 @@ def _has_training_data(html):
     return bool(training.get("problems")) or bool(data.get("problems"))
 
 
+LOGIN_HINT = ("洛谷账号未登录或登录已失效：请回到软件点「登录洛谷」完成登录后再运行。")
+
 def fetch_training_via_browser(training_id):
     """Open the training page with the persistent logged-in Playwright profile."""
-    from luogu_main import open_context, playwright_api, require_gui
+    from luogu_main import login_detected, open_context, playwright_api, require_gui
     require_gui()
     sync_playwright = playwright_api()
     with sync_playwright() as playwright:
@@ -46,11 +48,27 @@ def fetch_training_via_browser(training_id):
         html = ""
         try:
             page = context.pages[0] if context.pages else context.new_page()
+            try:
+                page.goto("https://www.luogu.com.cn/", wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(1800)
+            except Exception:
+                pass
+            if not login_detected(page):
+                raise RuntimeError(LOGIN_HINT)
             for attempt in range(1, 5):
-                page.goto(f"https://www.luogu.com.cn/training/{training_id}",
-                          wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(2500 if attempt == 1 else 1500 * attempt)
-                html = page.content()
+                try:
+                    page.goto(f"https://www.luogu.com.cn/training/{training_id}",
+                              wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(2500 if attempt == 1 else 1500 * attempt)
+                    if not login_detected(page):
+                        raise RuntimeError(LOGIN_HINT)
+                    html = page.content()
+                except RuntimeError:
+                    raise
+                except Exception as exc:  # transient navigation/page read failure
+                    print(f"[题单] {training_id} 第 {attempt} 次读取页面失败（{exc}），重试…",
+                          file=sys.stderr, flush=True)
+                    continue
                 if _has_training_data(html):
                     break
                 # 洛谷偶发返回“没有权限请求此资源”等瞬时错误页，刷新重试
