@@ -17,9 +17,11 @@ if os.name == "nt":
     PROFILE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "LocalJudgeAgent" / "luogu-profile"
 else:
     PROFILE_DIR = Path.home() / ".local" / "share" / "LocalJudgeAgent" / "luogu-profile"
+ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent).resolve()
 JUDGE_TIMEOUT_SEC = 180
 POLL_INTERVAL_SEC = 1.5
 MAX_CAPTCHA_RESUMES = 5
+DEFAULT_CAPTCHA_WAIT_SEC = 60
 
 
 class MainSiteError(Exception):
@@ -30,8 +32,35 @@ class LuoguCaptchaRequired(MainSiteError):
     pass
 
 
+class LuoguCaptchaTimeout(MainSiteError):
+    pass
+
+
 class LuoguLoginRequired(MainSiteError):
     pass
+
+
+def configured_captcha_wait(explicit=None):
+    """Seconds to wait for manual CAPTCHA completion; 0 means wait forever."""
+    if explicit is not None:
+        try:
+            return max(0, int(explicit))
+        except (TypeError, ValueError):
+            pass
+    candidates = [os.environ.get("LOCALJUDGE_CAPTCHA_WAIT")]
+    try:
+        config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        candidates.append(config.get("captcha_wait"))
+    except Exception:
+        pass
+    for value in candidates:
+        if value is None or str(value).strip() == "":
+            continue
+        try:
+            return max(0, int(float(value)))
+        except (TypeError, ValueError):
+            continue
+    return DEFAULT_CAPTCHA_WAIT_SEC
 
 
 def require_gui():
@@ -176,6 +205,9 @@ def get_login_status(headless=True):
             except Exception:
                 pass
             logged = login_detected(page)
+            if not logged and captcha_visible(page):
+                return {"logged_in": None, "name": "",
+                        "error": "洛谷页面出现验证码/安全验证，请点击「登录洛谷」在浏览器中完成验证后重试"}
             user = current_user(page) if logged else None
             return {"logged_in": bool(logged), "name": user_display_name(user)}
         finally:
@@ -219,9 +251,11 @@ def last_visible(locator):
     return None
 
 
-def open_submission_form(page, problem_id):
-    page.goto(f"https://www.luogu.com.cn/problem/{problem_id}",
-              wait_until="domcontentloaded", timeout=30000)
+def open_submission_form(page, problem_id, contest_id=None):
+    url = f"https://www.luogu.com.cn/problem/{problem_id}"
+    if contest_id:
+        url += f"?contestId={contest_id}"
+    page.goto(url, wait_until="domcontentloaded", timeout=30000)
     if not re.search(rf"/problem/{re.escape(problem_id)}(?:$|[?#])", page.url):
         raise MainSiteError("PROBLEM_ID_MISMATCH")
     candidates = [
@@ -423,29 +457,91 @@ def captcha_visible(page):
     return visible(text) or frames.count() > 0
 
 
-def wait_for_human_captcha(problem_id, digest, resume_number):
+def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds=None):
+    """Keep the browser open while the user solves the CAPTCHA.
+
+    ``wait_seconds == 0`` waits indefinitely until the CAPTCHA disappears (or the
+    browser window is closed).  Otherwise raises ``LuoguCaptchaTimeout`` once
+    the timeout expires without a solution.
+    """
     if resume_number > MAX_CAPTCHA_RESUMES:
-        raise MainSiteError("LUOGU_CAPTCHA_TOO_MANY")
-    print("=" * 60)
-    print("LUOGU CAPTCHA REQUIRED")
-    print(f"Problem: {problem_id}")
-    print(f"Attempt: {resume_number}")
-    print(f"Source SHA256: {digest}")
-    print("Complete the CAPTCHA in the current browser without changing source.")
-    print("Press Enter here after verification; the same source will be refilled.")
-    print("=" * 60)
-    input()
+        raise LuoguCaptchaTimeout("LUOGU_CAPTCHA_TOO_MANY")
+    if wait_seconds is None:
+        wait_seconds = configured_captcha_wait()
+    wait_seconds = max(0, int(wait_seconds))
+    limit_text = "一直等待直到输完" if wait_seconds == 0 else f"最多等待 {wait_seconds} 秒"
+    print("=" * 60, flush=True)
+    print("LUOGU CAPTCHA REQUIRED", flush=True)
+    print(f"[Luogu] 遇到验证码：请在浏览器窗口中完成验证（{limit_text}）", flush=True)
+    print(f"Problem: {problem_id}", flush=True)
+    print(f"Attempt: {resume_number}", flush=True)
+    print(f"Source SHA256: {digest}", flush=True)
+    print("Complete the CAPTCHA in the current browser window; submission will continue automatically.", flush=True)
+    print("=" * 60, flush=True)
+    deadline = None if wait_seconds == 0 else time.monotonic() + wait_seconds
+    last_report = None
+    while True:
+        try:
+            if page.is_closed() or not page.context.pages:
+                print("CAPTCHA_TIMEOUT", flush=True)
+                raise LuoguCaptchaTimeout("浏览器窗口被关闭，验证码未完成")
+            if not captcha_visible(page):
+                page.wait_for_timeout(400)
+                if not captcha_visible(page):
+                    print("CAPTCHA_SOLVED", flush=True)
+                    print("[Luogu] 验证码已完成，继续提交…", flush=True)
+                    return True
+        except LuoguCaptchaTimeout:
+            raise
+        except Exception as exc:
+            message = str(exc)
+            if ("Target page, context or browser has been closed" in message
+                    or "Target closed" in message):
+                print("CAPTCHA_TIMEOUT", flush=True)
+                raise LuoguCaptchaTimeout("浏览器窗口被关闭，验证码未完成") from exc
+        now = time.monotonic()
+        remaining = None if deadline is None else max(0, int(round(deadline - now)))
+        if deadline is not None and now >= deadline:
+            print("CAPTCHA_TIMEOUT", flush=True)
+            raise LuoguCaptchaTimeout(f"等待验证码超过 {wait_seconds} 秒")
+        if remaining is not None and remaining != last_report and (last_report is None or last_report - remaining >= 5 or remaining % 5 == 0):
+            last_report = remaining
+            print(f"CAPTCHA_WAIT:{remaining}", flush=True)
+        elif deadline is None and last_report is None:
+            last_report = 0
+            print("CAPTCHA_WAIT:INF", flush=True)
+        try:
+            page.wait_for_timeout(1000)
+        except Exception as exc:
+            if ("closed" in str(exc).lower() or "Target closed" in str(exc)):
+                print("CAPTCHA_TIMEOUT", flush=True)
+                raise LuoguCaptchaTimeout("浏览器窗口被关闭，验证码未完成") from exc
+            time.sleep(0.5)
 
 
 def wait_for_record(page, previous_ids):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         if captcha_visible(page):
-            print("[Luogu] CAPTCHA requires manual completion.")
+            print("[Luogu] CAPTCHA requires manual completion.", flush=True)
             raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
         match = re.search(r"/record/(\d+)", page.url)
         if match and match.group(1) not in previous_ids:
             return match.group(1)
+        try:
+            body = page.inner_text("body")
+            for needle, message in (
+                ("比赛已结束", "比赛已结束，无法提交"),
+                ("竞赛已结束", "比赛已结束，无法提交"),
+                ("未报名", "当前账号未报名该比赛，无法提交"),
+                ("提交过于频繁", "提交过于频繁，请稍后再试"),
+            ):
+                if needle in body:
+                    raise MainSiteError(f"MAIN_SUBMIT_FAILED: {message}")
+        except MainSiteError:
+            raise
+        except Exception:
+            pass
         page.wait_for_timeout(1000)
     raise MainSiteError("MAIN_SUBMIT_FAILED: no new judge record was confirmed.")
 
@@ -535,9 +631,11 @@ def wait_for_result(page, record_id):
     return "OJ_UNKNOWN", "OJ_RESULT_TIMEOUT", None, time.perf_counter() - started
 
 
-def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False):
+def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=None,
+                    captcha_wait=None):
     require_gui()
     digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    wait_seconds = configured_captcha_wait(captcha_wait)
     sync_playwright = playwright_api()
     with sync_playwright() as playwright:
         context = open_context(playwright)
@@ -552,7 +650,8 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False):
                         if skip_captcha:
                             raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
                         captcha_resumes += 1
-                        wait_for_human_captcha(problem_id, digest, captcha_resumes)
+                        wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
+                                               wait_seconds=wait_seconds)
                         continue
                     if skip_captcha:
                         raise LuoguLoginRequired("LUOGU_LOGIN_REQUIRED")
@@ -563,14 +662,15 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False):
                     input()
                     continue
                 try:
-                    open_submission_form(page, problem_id)
+                    open_submission_form(page, problem_id, contest_id=contest_id)
                 except MainSiteError:
                     if not captcha_visible(page):
                         raise
                     if skip_captcha:
                         raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
                     captcha_resumes += 1
-                    wait_for_human_captcha(problem_id, digest, captcha_resumes)
+                    wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
+                                           wait_seconds=wait_seconds)
                     continue
                 ensure_code_mode(page)
                 if not re.search(rf"/problem/{re.escape(problem_id)}(?:$|[?#])", page.url):
@@ -589,12 +689,14 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False):
                     if skip_captcha:
                         raise
                     captcha_resumes += 1
-                    wait_for_human_captcha(problem_id, digest, captcha_resumes)
+                    wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
+                                           wait_seconds=wait_seconds)
             status, raw_status, score, judge_time = wait_for_result(page, record_id)
             return {
                 "provider": "luogu-main", "submitted": True, "record_id": record_id,
                 "status": status, "raw_status": raw_status, "score": score,
                 "submission_sha256": digest, "submitted_at": submitted_at,
+                "contest_id": str(contest_id) if contest_id else None,
                 "judge_time_sec": round(judge_time, 6),
             }
         except Exception as exc:

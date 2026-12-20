@@ -25,6 +25,8 @@ RUNTIME_FILES = [
     "summarize.py",
     "taskboard.py",
     "desktop_ui.html",
+    "winutil.py",
+    "使用说明.txt",
 ]
 
 HIDDEN_IMPORTS = [
@@ -37,6 +39,7 @@ HIDDEN_IMPORTS = [
     "codeforces",
     "codeforces_main",
     "summarize",
+    "winutil",
     "webview.platforms.edgechromium",
     "webview.platforms.winforms",
     "webview.platforms.win32",
@@ -44,6 +47,7 @@ HIDDEN_IMPORTS = [
 
 
 def main():
+    lite = "--lite" in sys.argv[1:]
     args = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean",
@@ -77,6 +81,18 @@ def main():
             print("copied", name, flush=True)
         else:
             print("WARN missing", name, flush=True)
+
+    mingw_src = ROOT / "mingw64"
+    mingw_dst = app_dir / "mingw64"
+    if lite:
+        print("lite build: skipping bundled mingw64", flush=True)
+    elif mingw_src.is_dir() and (mingw_src / "bin" / "g++.exe").is_file():
+        if mingw_dst.exists():
+            shutil.rmtree(mingw_dst)
+        shutil.copytree(mingw_src, mingw_dst)
+        print("bundled mingw64 ->", mingw_dst, flush=True)
+    else:
+        print("WARN mingw64 not found at", mingw_src, "-> building without bundled g++", flush=True)
 
     exe = app_dir / f"{APP_NAME}.exe"
     print("=" * 60)

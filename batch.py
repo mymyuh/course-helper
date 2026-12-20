@@ -16,13 +16,14 @@ from datetime import datetime
 from pathlib import Path
 
 import agent as _agent  # loads optional config.json into env
+from winutil import HIDDEN_CREATIONFLAGS
 
 ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent).resolve()
 MODEL = _agent.MODEL
 OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
 MIN_FREE_BYTES = 512 * 1024 * 1024
 FINAL_SAMPLE = {"SAMPLE_AC", "FAILED"}
-FINAL_REAL = {"OJ_AC", "FAILED", "CAPTCHA_SKIPPED"}
+FINAL_REAL = {"OJ_AC", "FAILED", "CAPTCHA_SKIPPED", "CAPTCHA_TIMEOUT"}
 REPAIRABLE = {"OJ_WA", "OJ_TLE", "OJ_RE", "OJ_CE", "OJ_MLE", "OJ_PC"}
 MAX_OJ_REPAIRS = 3
 
@@ -58,11 +59,19 @@ def load_benchmark(path):
     if platform not in {"codeforces", "luogu"} or not isinstance(data.get("problems"), list):
         raise ValueError("benchmark must contain a supported platform and problems list")
     pattern = r"CF\d+[A-Za-z][A-Za-z0-9]*" if platform == "codeforces" else r"[PBUT]\d+"
+    default_contest = data.get("contest_id")
     seen = set()
     for index, item in enumerate(data["problems"], 1):
         problem_id = item.get("id", "")
         if not re.fullmatch(pattern, problem_id, re.I):
             raise ValueError(f"invalid {platform} ID at position {index}: {problem_id}")
+        if default_contest and not item.get("contest_id"):
+            item["contest_id"] = str(default_contest)
+        contest_id = item.get("contest_id")
+        if contest_id not in (None, ""):
+            if not re.fullmatch(r"\d+", str(contest_id)):
+                raise ValueError(f"invalid Luogu contest id at position {index}: {contest_id}")
+            item["contest_id"] = str(contest_id)
         normalized = problem_id.upper()
         if normalized in seen:
             raise ValueError(f"duplicate problem ID: {problem_id}")
@@ -91,7 +100,8 @@ def system_preflight(real_oj=False):
         raise BatchSystemError("less than 512 MiB disk space remains")
     if real_oj:
         checked = subprocess.run([sys.executable, "luogu_main.py", "--check-login"], cwd=ROOT,
-                                 capture_output=True, text=True, check=False)
+                                 capture_output=True, text=True, check=False,
+                                 creationflags=HIDDEN_CREATIONFLAGS)
         if checked.returncode != 0 or "Persistent login session confirmed" not in (checked.stdout or ""):
             raise LoginRequired("LUOGU_LOGIN_REQUIRED")
 
@@ -119,10 +129,12 @@ def invoke(batch_dir, order, problem_id, phase, args, interactive=False):
     stderr_path = batch_dir / f"{order:03d}_{problem_id}_{phase}.stderr.log"
     command = [sys.executable, str(ROOT / "agent.py"), *map(str, args)]
     if interactive:
-        result = subprocess.run(command, cwd=ROOT, text=True, check=False)
+        result = subprocess.run(command, cwd=ROOT, text=True, check=False,
+                                creationflags=HIDDEN_CREATIONFLAGS)
         result.stdout, result.stderr = "", ""
     else:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False,
+                                creationflags=HIDDEN_CREATIONFLAGS)
     stdout_path.write_text(result.stdout or "", encoding="utf-8")
     stderr_path.write_text(result.stderr or "", encoding="utf-8")
     with (batch_dir / "batch.log").open("a", encoding="utf-8") as log:
@@ -206,7 +218,8 @@ def clone_captcha_retry(problem_id):
 def run_existing_cf(path, benchmark, limit=None):
     verified = verify_existing_cf(benchmark)
     checked = subprocess.run([sys.executable, "codeforces_main.py", "--check-login"], cwd=ROOT,
-                             capture_output=True, text=True, check=False)
+                             capture_output=True, text=True, check=False,
+                             creationflags=HIDDEN_CREATIONFLAGS)
     if checked.returncode:
         raise BatchSystemError(checked.stdout.strip() or checked.stderr.strip())
     selected = verified[:limit] if limit else verified
@@ -226,7 +239,7 @@ def run_existing_cf(path, benchmark, limit=None):
         print("=" * 60)
         return_code = subprocess.call(
             [sys.executable, str(ROOT / "agent.py"), "--resume", str(run_dir), "--submit-cf"],
-            cwd=ROOT)
+            cwd=ROOT, creationflags=HIDDEN_CREATIONFLAGS)
         current = read_agent_record(run_dir)
         oj = current.get("oj", {})
         entry = {"order": order, "problem_id": item["id"],
@@ -271,6 +284,7 @@ def run_existing_cf(path, benchmark, limit=None):
 
 def make_result(order, item, run_dir, logs):
     result = {"order": order, "problem_id": item["id"], "status": "FAILED",
+              "contest_id": item.get("contest_id"),
               "run_dir": relative(run_dir) if run_dir else None,
               "stdout_paths": [relative(x[0]) for x in logs],
               "stderr_paths": [relative(x[1]) for x in logs]}
@@ -294,8 +308,17 @@ def make_result(order, item, run_dir, logs):
         "status": record.get("final_status", "FAILED"),
         "final_status": record.get("final_status", "FAILED"),
         "failure_reason": record.get("failure_reason"),
+        "last_local_failure": record.get("last_local_failure"),
+        "contest_id": record.get("contest_id") or item.get("contest_id"),
     })
     return result
+
+
+def agent_problem_args(item):
+    args = [item["id"]]
+    if item.get("contest_id"):
+        args += ["--contest-id", str(item["contest_id"])]
+    return args
 
 
 def run_one(batch_dir, order, item, real_oj, existing=None):
@@ -303,7 +326,7 @@ def run_one(batch_dir, order, item, real_oj, existing=None):
     run_dir = ROOT / existing["run_dir"] if existing and existing.get("run_dir") else None
     if not run_dir or not (run_dir / "record.json").is_file():
         before = {p.resolve() for p in (ROOT / "runs").glob(f"{item['id'].upper()}_*")}
-        args = [item["id"]] + (["--submit-main", "--skip-captcha"] if real_oj else [])
+        args = agent_problem_args(item) + (["--submit-main"] if real_oj else [])
         proc, out, err = invoke(batch_dir, order, item["id"], "initial", args,
                                 interactive=real_oj)
         logs.append((out, err))
@@ -332,12 +355,12 @@ def run_one(batch_dir, order, item, real_oj, existing=None):
             if proc.returncode:
                 return make_result(order, item, run_dir, logs)
             proc, out, err = invoke(batch_dir, order, item["id"], f"submit_{number + 1}",
-                                    ["--resume", run_dir, "--submit-main", "--skip-captcha"], interactive=False)
+                                    ["--resume", run_dir, "--submit-main"], interactive=False)
             logs.append((out, err))
             continue
         if status in {"PREPARED_FOR_SUBMISSION", "LOGIN_REQUIRED"}:
             proc, out, err = invoke(batch_dir, order, item["id"], "resume_submit",
-                                    ["--resume", run_dir, "--submit-main", "--skip-captcha"], interactive=False)
+                                    ["--resume", run_dir, "--submit-main"], interactive=False)
             logs.append((out, err))
             if proc.returncode == 3:
                 raise LoginRequired(relative(run_dir))
@@ -490,7 +513,8 @@ def run_batch(path, benchmark, resume_dir=None, limit=None, real_oj=False,
         result.update({"started_at": running.get("started_at"), "finished_at": now_iso()})
         record["problems"][record["problems"].index(running)] = result
         checkpoint(batch_dir, record, started, base_wall)
-        print(f"[Result] {result['status']}")
+        reason = result.get("failure_reason")
+        print(f"[Result] {result['status']}" + (f" ({reason})" if reason else ""))
     record.update({"status": "COMPLETE", "current_index": len(selected), "finished_at": now_iso()})
     checkpoint(batch_dir, record, started, base_wall)
     summary = summary_for(record)

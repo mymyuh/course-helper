@@ -18,6 +18,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from winutil import HIDDEN_CREATIONFLAGS
+
 ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent).resolve()
 sys.path.insert(0, str(ROOT))
 
@@ -26,7 +28,7 @@ STATE = ROOT / "taskbook_state.json"
 LOG = ROOT / "taskbook_log.md"
 BATCH_RUNS = ROOT / "batch_runs"
 
-URL_RE = re.compile(r"training/(\d+)")
+URL_RE = re.compile(r"(training|contest)/(\d+)")
 BARE_ID_RE = re.compile(r"^\s*(\d{6,})\s*$")
 
 
@@ -46,10 +48,15 @@ def parse_entries(text):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        m = URL_RE.search(line) or BARE_ID_RE.match(line)
-        if not m:
-            continue
-        tid = m.group(1)
+        m = URL_RE.search(line)
+        if m:
+            kind, source_id = m.group(1).lower(), m.group(2)
+            tid = f"contest:{source_id}" if kind == "contest" else source_id
+        else:
+            bare = BARE_ID_RE.match(line)
+            if not bare:
+                continue
+            tid = bare.group(1)
         if tid in seen:
             continue
         seen.add(tid)
@@ -80,23 +87,13 @@ def append_log(title, lines):
 
 
 def expand(tid):
-    from fetch_training import fetch_training_via_browser, safe_filename
+    from fetch_training import fetch_via_browser, parse_source, write_benchmark
 
-    info = fetch_training_via_browser(tid)
+    kind, source_id = parse_source(tid)
+    info = fetch_via_browser(kind, source_id)
     if not info["pids"]:
-        raise RuntimeError(f"题单 {tid} 没有解析到题目")
-    safe_name = safe_filename(f"training_{tid}_{info['name']}")
-    benchmark = {
-        "name": safe_name,
-        "platform": "luogu",
-        "source_training": info["id"],
-        "problems": [{"id": pid} for pid in info["pids"]],
-    }
-    out_dir = ROOT / "benchmarks"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{safe_name}.json"
-    path.write_text(json.dumps(benchmark, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8")
+        raise RuntimeError(f"{'比赛' if kind == 'contest' else '题单'} {source_id} 没有解析到题目")
+    path, _ = write_benchmark(info, ROOT / "benchmarks")
     return info, path
 
 
@@ -131,7 +128,7 @@ def run_one(tid, dry_run=False):
     started = time.time()
     proc = subprocess.run(
         [sys.executable, "-u", str(ROOT / "batch.py"), str(bench), "--real-oj"],
-        cwd=str(ROOT), check=False,
+        cwd=str(ROOT), check=False, creationflags=HIDDEN_CREATIONFLAGS,
     )
     elapsed = time.time() - started
     batch_dir = newest_batch_dir(before)

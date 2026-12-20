@@ -9,16 +9,18 @@
 - **桌面窗口**：洛谷账号登录 + API 配置（服务商 / API Key / 模型 / 接口地址）+ 题单链接输入 + 每题进度条 + 开始/停止按钮
 - **洛谷登录**：软件内一键「登录洛谷」，弹出浏览器登录后自动保存登录态并显示当前昵称；未登录 / 登录失效时会明确提示并拦截开始运行
 - **服务商**：阿里云百炼（DashScope）、DeepSeek 官方、硅基流动、自定义 OpenAI 兼容接口
-- **题单展开**：支持 `https://www.luogu.com.cn/training/xxxxxxx` 或 7 位题单编号
+- **题单 / 比赛展开**：支持题单链接 `https://www.luogu.com.cn/training/xxxxxxx`、比赛链接 `https://www.luogu.com.cn/contest/xxxxxx` 或 7 位题单编号；比赛按实际读取到的题目列表顺序运行，题量以实际题目数为准
 - **任务本模式**：把链接粘贴到 `taskbook.txt`，面板自动生成进度条；删除链接即移除对应进度条
 - **热键**：F8 开始运行，F9 停止（会终止当前题目及子进程）
 - **断点续跑**：已完成题目会记录到 `batch_record.json`，再次开始只跑未完成 / 失败 / 已停止的题目
-- **验证码**：遇到验证码会暂停，在弹出的浏览器里手动完成即可继续
+- **验证码**：遇到验证码时浏览器保持打开，可在界面选择等待 15/30/45/60/90 秒或一直等待；输完自动继续，超时跳过并记录原因
+- **内置 g++**：完整版自带便携 MinGW-w64 g++，用户无需安装 Dev-C++ / CLion / MSYS2；编译与运行样例不再弹出黑色终端窗口
+- **失败原因**：进度条和日志显示每题中文原因（样例未通过、编译失败、验证码超时、提交失败、OJ WA 等）
 - **打包**：`build_desktop.py` 使用 PyInstaller 打包为单文件夹 exe
 
 ## 快速开始（源码运行）
 
-环境：Windows 10/11、Python 3.10+、g++（MinGW，自动探测常见路径）、Playwright Chromium。
+环境：Windows 10/11、Python 3.10+、g++（完整版内置 `mingw64/`，轻量版自动探测本机常见路径）、Playwright Chromium（没有时自动用 Edge/Chrome）。
 
 ```bash
 pip install -r requirements.txt
@@ -52,13 +54,18 @@ API 配置保存在程序目录的 `config.json`（已加入 `.gitignore`，不�
 {
   "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
   "api_key": "你的 Key",
-  "model": "deepseek-v4.1-flash"
+  "model": "deepseek-v4.1-flash",
+  "captcha_wait": 60
 }
 ```
 
 ## 下载可执行版
 
-在仓库的 **Releases** 页面下载打包好的 `洛谷团队作业助手.zip`，解压后双击 `洛谷团队作业助手.exe`（保持整个文件夹完整，不要只移动 exe）。
+在仓库的 **Releases** 页面下载：
+- `luogu-team-helper-v1.3-full.zip`：完整版，内置 g++，推荐大多数人使用（压缩包较大）。
+- `luogu-team-helper-v1.3-lite.zip`：轻量版，不含内置 g++，需要本机已有可用的 MinGW g++。
+
+解压后双击 `洛谷团队作业助手.exe`（保持整个文件夹完整，不要只移动 exe）。
 
 ## 致谢
 

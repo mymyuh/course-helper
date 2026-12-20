@@ -59,10 +59,12 @@ def validate_problem_id(problem_id):
         raise LuoguError("INVALID_PROBLEM_ID", f"invalid Luogu problem ID: {problem_id}")
 
 
-def fetch_problem(problem_id):
+def fetch_problem(problem_id, contest_id=None):
     problem_id = problem_id.upper()
     validate_problem_id(problem_id)
     source_url = f"https://www.luogu.com.cn/problem/{problem_id}"
+    if contest_id:
+        source_url += f"?contestId={contest_id}"
     try:
         response = requests.get(source_url, headers=HEADERS, timeout=(10, 30))
         response.raise_for_status()
@@ -125,7 +127,7 @@ def save_problem(problem, path=None):
     return destination
 
 
-def load_or_fetch(problem_id):
+def load_or_fetch(problem_id, contest_id=None):
     path = cache_path(problem_id)
     if path.exists():
         print(f"[Problem] cache hit: {path.relative_to(ROOT)}")
@@ -135,9 +137,16 @@ def load_or_fetch(problem_id):
                 raise ValueError("invalid cached problem")
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise LuoguError("PARSE_FAILED", f"invalid cache {path}: {exc}") from exc
+        if contest_id and not problem.get("contest_id"):
+            problem["contest_id"] = str(contest_id)
         return problem, path
-    print(f"[Problem] fetching: https://www.luogu.com.cn/problem/{problem_id}")
-    problem = fetch_problem(problem_id)
+    url = f"https://www.luogu.com.cn/problem/{problem_id}"
+    if contest_id:
+        url += f"?contestId={contest_id}"
+    print(f"[Problem] fetching: {url}")
+    problem = fetch_problem(problem_id, contest_id=contest_id)
+    if contest_id:
+        problem["contest_id"] = str(contest_id)
     save_problem(problem, path)
     print(f"[Problem] cached: {path.relative_to(ROOT)}")
     return problem, path
@@ -146,9 +155,10 @@ def load_or_fetch(problem_id):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("problem_id", help="Luogu problem ID, for example P1030")
+    parser.add_argument("--contest-id", default=None, help="optional Luogu contest id")
     args = parser.parse_args()
     try:
-        problem, path = load_or_fetch(args.problem_id)
+        problem, path = load_or_fetch(args.problem_id, contest_id=args.contest_id)
     except LuoguError as exc:
         print(f"[Problem] {exc.code}: {exc}")
         return 1

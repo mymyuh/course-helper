@@ -7,43 +7,33 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from winutil import HIDDEN_CREATIONFLAGS
+
 ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent).resolve()
 sys.path.insert(0, str(ROOT))
 
-from fetch_training import fetch_training_via_browser, parse_training_id, safe_filename  # noqa: E402
+from fetch_training import fetch_via_browser, parse_source, write_benchmark  # noqa: E402
 
 
 def expand(raw):
-    tid = parse_training_id(raw)
-    info = fetch_training_via_browser(tid)
+    kind, source_id = parse_source(raw)
+    info = fetch_via_browser(kind, source_id)
     if not info["pids"]:
-        raise RuntimeError(f"题单 {tid} 没有解析到题目")
-    safe_name = safe_filename(f"training_{tid}_{info['name']}")
-    benchmark = {
-        "name": safe_name,
-        "platform": "luogu",
-        "source_training": info["id"],
-        "problems": [{"id": pid} for pid in info["pids"]],
-    }
-    out_dir = ROOT / "benchmarks"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{safe_name}.json"
-    path.write_text(
-        __import__("json").dumps(benchmark, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+        raise RuntimeError(f"{'比赛' if kind == 'contest' else '题单'} {source_id} 没有解析到题目")
+    path, _ = write_benchmark(info, ROOT / "benchmarks")
     return info, path
 
 
 def main():
-    parser = argparse.ArgumentParser(description="批量完成多个洛谷团队题单")
-    parser.add_argument("trainings", nargs="+", help="题单链接或数字编号，可多个")
+    parser = argparse.ArgumentParser(description="批量完成多个洛谷团队题单/比赛")
+    parser.add_argument("trainings", nargs="+", help="题单/比赛链接或数字编号，可多个")
     parser.add_argument("--dry-run", action="store_true", help="只展开题单，不提交")
     args = parser.parse_args()
 
@@ -66,7 +56,7 @@ def main():
             continue
         proc = subprocess.run(
             [sys.executable, "-u", str(ROOT / "batch.py"), str(bench), "--real-oj"],
-            cwd=str(ROOT), check=False,
+            cwd=str(ROOT), check=False, creationflags=HIDDEN_CREATIONFLAGS,
         )
         elapsed = time.time() - started
         status = "DONE" if proc.returncode == 0 else f"EXIT {proc.returncode}"

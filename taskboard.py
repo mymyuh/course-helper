@@ -24,6 +24,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from winutil import HIDDEN_CREATIONFLAGS
+
 ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent).resolve()
 PY = sys.executable
 BOOK = ROOT / "taskbook.txt"
@@ -35,10 +37,89 @@ BATCH_RUNS = ROOT / "batch_runs"
 DEFAULT_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 
-URL_RE = re.compile(r"training/(\d+)")
+URL_RE = re.compile(r"(training|contest)/(\d+)")
 BARE_ID_RE = re.compile(r"^\s*(\d{6,})\s*$")
 PROG_RE = re.compile(r"\[(\d+)/(\d+)\]\s+(\S+)")
+CAPTCHA_WAIT_RE = re.compile(r"CAPTCHA_WAIT:(\d+|INF)")
+RESULT_RE = re.compile(r"^\[Result\]\s+(.+?)\s*$")
+FAIL_WITH_REASON_RE = re.compile(r"^FAIL\s*\((.+)\)$")
+DEFAULT_CAPTCHA_WAIT = 60
+CAPTCHA_WAIT_CHOICES = (0, 15, 30, 45, 60, 90)
 CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+STATUS_CN = {
+    "OJ_AC": "AC",
+    "OJ_WA": "评测 WA（答案错误）",
+    "OJ_TLE": "评测 TLE（运行超时）",
+    "OJ_MLE": "评测 MLE（内存超限）",
+    "OJ_RE": "评测 RE（运行错误）",
+    "OJ_CE": "评测 CE（编译错误）",
+    "OJ_PC": "评测部分正确",
+    "OJ_UNKNOWN": "等待评测结果超时或状态未知",
+    "CAPTCHA_TIMEOUT": "验证码超时未验证",
+    "CAPTCHA_SKIPPED": "遇到验证码已跳过",
+    "LOGIN_REQUIRED": "洛谷登录失效",
+    "FAILED": "未通过",
+    "SUBMISSION_BLOCKED": "提交被拦截",
+    "MANUAL_SUBMISSION_TIMEOUT": "提交后未确认结果",
+}
+REASON_CN = {
+    "MAX_REPAIRS_EXCEEDED": "多次修复后样例仍未通过",
+    "LOCAL_VALIDATION_ERROR": "本地校验失败",
+    "CODE_EXTRACTION_ERROR": "模型回复中没有可用代码",
+    "MODEL_ERROR": "AI 接口调用失败",
+    "GXX_NOT_FOUND": "找不到 g++ 编译器",
+    "LUOGU_CAPTCHA_REQUIRED": "遇到验证码未完成",
+    "LUOGU_CAPTCHA_TIMEOUT": "验证码超时未验证",
+    "LUOGU_LOGIN_REQUIRED": "洛谷登录失效",
+    "MAIN_SUBMIT_FAILED": "提交失败（未确认到新提交）",
+    "OJ_RESULT_TIMEOUT": "等待评测结果超时",
+    "MAX_OJ_REPAIRS_EXCEEDED": "多次修改后仍未通过评测",
+    "AGENT_RECORD_MISSING": "未生成答题记录",
+    "CE": "本地编译失败",
+    "WA": "样例答案错误",
+    "RE": "样例运行错误",
+    "TLE": "样例运行超时",
+}
+
+
+def split_tid(tid):
+    """Return (kind, source_id) from a taskbook key."""
+    if str(tid).startswith("contest:"):
+        return "contest", str(tid).split(":", 1)[1]
+    if str(tid).startswith("training:"):
+        return "training", str(tid).split(":", 1)[1]
+    return "training", str(tid)
+
+
+def normalize_captcha_wait(value, default=DEFAULT_CAPTCHA_WAIT):
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    if number <= 0:
+        return 0
+    return number if number in CAPTCHA_WAIT_CHOICES else default
+
+
+def verdict_cn(value):
+    return REASON_CN.get(str(value or "").upper(), str(value or ""))
+
+
+def describe_failure(status, reason=None, local_reason=None):
+    status = str(status or "")
+    reason = str(reason or "")
+    if status == "OJ_AC":
+        return ""
+    reason_key = reason or status
+    upper_reason = reason_key.upper()
+    if upper_reason == "MAX_REPAIRS_EXCEEDED" and local_reason:
+        return f"多次修复后样例仍未通过（最后一次：{verdict_cn(local_reason)}）"
+    if upper_reason in REASON_CN:
+        return REASON_CN[upper_reason]
+    if status in STATUS_CN:
+        return STATUS_CN[status]
+    return reason_key or "未通过"
 
 
 LOG_FILE = ROOT / "taskboard.log"
@@ -73,7 +154,8 @@ def kill_process_tree(proc):
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                           capture_output=True, timeout=15)
+                           capture_output=True, timeout=15,
+                           creationflags=HIDDEN_CREATIONFLAGS)
         else:
             try:
                 os.killpg(os.getpgid(pid), signal.SIGTERM)
@@ -157,6 +239,7 @@ class LoginManager:
                 [PY, "-u", str(ROOT / "luogu_main.py"), "--check-login", "--json"],
                 cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8", errors="replace", env=CHILD_ENV,
+                creationflags=HIDDEN_CREATIONFLAGS,
                 **session_kwargs(),
             )
             try:
@@ -215,6 +298,7 @@ class LoginManager:
                 [PY, "-u", str(ROOT / "luogu_main.py"), "--login"],
                 cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", env=CHILD_ENV,
+                creationflags=HIDDEN_CREATIONFLAGS,
                 **session_kwargs(),
             )
         except Exception as exc:  # noqa: BLE001
@@ -310,10 +394,15 @@ class Board:
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
-            m = URL_RE.search(line) or BARE_ID_RE.match(line)
-            if not m:
-                continue
-            tid = m.group(1)
+            m = URL_RE.search(line)
+            if m:
+                kind, source_id = m.group(1).lower(), m.group(2)
+                tid = f"contest:{source_id}" if kind == "contest" else source_id
+            else:
+                bare = BARE_ID_RE.match(line)
+                if not bare:
+                    continue
+                tid = bare.group(1)
             if tid not in out:
                 out.append(tid)
         return out
@@ -326,8 +415,11 @@ class Board:
                 if tid in self.rows:
                     continue
                 st = self.state.get(tid) or {}
+                kind, source_id = split_tid(tid)
                 row = {
                     "tid": tid,
+                    "kind": kind,
+                    "source_id": source_id,
                     "name": st.get("name") or "",
                     "status": "pending",
                     "total": int(st.get("total") or 0),
@@ -335,6 +427,7 @@ class Board:
                     "ac": int(st.get("ac") or 0),
                     "failed": int(st.get("failed") or 0),
                     "detail": "",
+                    "failures": [],
                     "started_at": "",
                     "finished_at": st.get("time") or "",
                 }
@@ -465,8 +558,10 @@ class Board:
                 row.update(kwargs)
 
     def _find_benchmark(self, tid, before_mtime):
+        kind, source_id = split_tid(tid)
+        prefix = f"{'contest' if kind == 'contest' else 'training'}_{source_id}_"
         best = None
-        for path in BENCH_DIR.glob(f"training_{tid}_*.json"):
+        for path in BENCH_DIR.glob(f"{prefix}*.json"):
             try:
                 mt = path.stat().st_mtime
             except OSError:
@@ -476,18 +571,20 @@ class Board:
                     best = (mt, path)
         if best:
             return best[1]
-        # fallback: any existing benchmark with this training id
-        cands = list(BENCH_DIR.glob(f"training_{tid}_*.json"))
+        # fallback: any existing benchmark with this source id
+        cands = list(BENCH_DIR.glob(f"{prefix}*.json"))
         if cands:
             return max(cands, key=lambda p: p.stat().st_mtime)
         return None
 
     def _run_single(self, tid):
-        """Run one training; returns True when interrupted by the stop button."""
-        # 1) expand the training list with the logged-in browser (retry on transient errors)
+        """Run one training/contest; returns True when interrupted by the stop button."""
+        kind, source_id = split_tid(tid)
+        label = "比赛" if kind == "contest" else "题单"
+        # 1) expand the training/contest list with the logged-in browser (retry on transient errors)
         begin = time.time() - 2
         bench = None
-        last_err = "题单展开失败"
+        last_err = "题目列表展开失败"
         for attempt in range(1, 4):
             if self.stop_requested:
                 return True
@@ -496,10 +593,12 @@ class Board:
                              detail=f"展开失败，正在重试（第 {attempt}/3 次）…")
                 if self._interruptible_sleep(2.0 * attempt):
                     return True
+            fetch_arg = f"contest:{source_id}" if kind == "contest" else source_id
             proc = subprocess.Popen(
-                [PY, "-u", str(ROOT / "fetch_training.py"), tid, "--browser", "--no-fetch-problems"],
+                [PY, "-u", str(ROOT / "fetch_training.py"), fetch_arg, "--browser", "--no-fetch-problems"],
                 cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", env=CHILD_ENV,
+                creationflags=HIDDEN_CREATIONFLAGS,
                 **session_kwargs(),
             )
             self._track_proc(proc)
@@ -521,7 +620,7 @@ class Board:
             if rc == 0 and bench is not None and bench.is_file():
                 break
             lines = (err or out or "").strip().splitlines()
-            last_err = lines[-1] if lines else "题单展开失败"
+            last_err = lines[-1] if lines else f"{label}展开失败"
             bench = None
         if bench is None or not bench.is_file():
             if self.stop_requested:
@@ -536,14 +635,14 @@ class Board:
             return False
         data = json.loads(bench.read_text(encoding="utf-8"))
         total = len(data.get("problems") or [])
-        name = data.get("name") or f"training_{tid}"
-        prefix = f"training_{tid}_"
+        name = data.get("name") or f"{'contest' if kind == 'contest' else 'training'}_{source_id}"
+        prefix = f"{'contest' if kind == 'contest' else 'training'}_{source_id}_"
         if name.startswith(prefix):
             name = name[len(prefix):]
-        self._update(tid, name=name, total=total, done=0, ac=0, failed=0,
+        self._update(tid, name=name, total=total, done=0, ac=0, failed=0, failures=[],
                      status="running", detail="正在解题并提交…")
         if total == 0:
-            self._update(tid, status="failed", detail="题单里没有题目", finished_at=now_str())
+            self._update(tid, status="failed", detail=f"{label}里没有题目", finished_at=now_str())
             return False
         if self.stop_requested:
             return True
@@ -556,12 +655,24 @@ class Board:
             [PY, "-u", str(ROOT / "batch.py"), str(bench), "--real-oj"],
             cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1, env=CHILD_ENV,
+            creationflags=HIDDEN_CREATIONFLAGS,
             **session_kwargs(),
         )
         self._track_proc(proc)
         idx = 0
         done = 0
         login_lost = False
+        local_reasons = {}
+        failure_map = {}
+
+        def fail_text(order_idx, pid_text, status, reason=None, local=None):
+            cn = describe_failure(status, reason, local or local_reasons.get(order_idx))
+            return f"第 {order_idx} 题 {pid_text}：{cn}" if cn else f"第 {order_idx} 题 AC"
+
+        def refresh_failures():
+            ordered = [failure_map[key] for key in sorted(failure_map)]
+            self._update(tid, failures=ordered[-8:])
+
         try:
             for line in proc.stdout:
                 if self.stop_requested:
@@ -570,27 +681,86 @@ class Board:
                 m = PROG_RE.search(line)
                 if m:
                     idx = int(m.group(1))
-                    t = int(m.group(2))
+                    total_cur = int(m.group(2))
                     pid = m.group(3)
                     if "already completed" in line:
                         done = max(done, idx)
                     else:
                         done = max(done, idx - 1)
                     self._update(tid, done=min(done, total),
-                                 detail=f"正在做第 {idx}/{t} 题 {pid}")
+                                 detail=f"正在做第 {idx}/{total_cur} 题 {pid}")
                     continue
-                if "[Result] OJ_AC" in line:
-                    done = max(done, idx)
-                    self._update(tid, done=min(done, total), detail=f"第 {idx} 题 AC")
-                elif "[Result] FAIL" in line:
-                    done = max(done, idx)
-                    self._update(tid, done=min(done, total), detail=f"第 {idx} 题未通过")
-                elif "[OJ] CAPTCHA_SKIPPED" in line:
-                    self._update(tid, detail=f"第 {idx} 题遇到验证码，已跳过")
-                elif ("BATCH_PAUSED_LOGIN_REQUIRED" in line
+                captcha_wait = CAPTCHA_WAIT_RE.search(line)
+                if captcha_wait:
+                    value = captcha_wait.group(1)
+                    if value == "INF":
+                        text = "验证码：请在浏览器窗口完成验证（一直等待直到输完）"
+                    else:
+                        text = f"验证码：请在浏览器窗口完成验证，剩余 {value} 秒"
+                    self._update(tid, detail=text)
+                    continue
+                if "CAPTCHA_SOLVED" in line or "验证码已完成" in line:
+                    self._update(tid, detail="验证码已完成，继续提交…")
+                    continue
+                if "CAPTCHA_TIMEOUT" in line:
+                    failure_map[idx] = fail_text(idx, "当前题", "CAPTCHA_TIMEOUT", "LUOGU_CAPTCHA_TIMEOUT")
+                    refresh_failures()
+                    self._update(tid, detail=failure_map[idx])
+                    log(f"[{tid}] {failure_map[idx]}")
+                    continue
+                if "[OJ] CAPTCHA_SKIPPED" in line or "CAPTCHA_SKIPPED" in line and line.startswith("[OJ]"):
+                    failure_map[idx] = fail_text(idx, "当前题", "CAPTCHA_SKIPPED", "LUOGU_CAPTCHA_REQUIRED")
+                    refresh_failures()
+                    self._update(tid, detail=failure_map[idx])
+                    log(f"[{tid}] {failure_map[idx]}")
+                    continue
+                if line.startswith("[OJ] FAILED:"):
+                    detail_text = line.split(":", 1)[1].strip() or "提交失败"
+                    failure_map[idx] = f"第 {idx} 题 提交失败：{detail_text[:100]}"
+                    refresh_failures()
+                    self._update(tid, detail=failure_map[idx])
+                    continue
+                if ("BATCH_PAUSED_LOGIN_REQUIRED" in line
                         or "LUOGU_LOGIN_REQUIRED" in line):
                     login_lost = True
                     self._update(tid, detail="洛谷登录已失效，正在中止…")
+                    continue
+                m_result = RESULT_RE.match(line.strip())
+                if m_result:
+                    token = m_result.group(1).strip()
+                    if token.startswith("SAMPLE AC") or token.startswith("SAMPLE_AC"):
+                        continue
+                    m_fail = FAIL_WITH_REASON_RE.match(token)
+                    if m_fail:
+                        # Agent-local failure line: [Result] FAIL (REASON)
+                        local_reason = m_fail.group(1)
+                        local_reasons[idx] = local_reason
+                        failure_map[idx] = fail_text(idx, "当前题", "FAILED", local_reason, local_reason)
+                        refresh_failures()
+                        done = max(done, idx)
+                        self._update(tid, done=min(done, total), detail=failure_map[idx])
+                        log(f"[{tid}] {failure_map[idx]}")
+                        continue
+                    parsed = re.match(r"^([A-Za-z0-9_]+)(?:\s*\((.+)\))?$", token)
+                    if not parsed:
+                        continue
+                    status_token = parsed.group(1)
+                    reason_token = parsed.group(2)
+                    if status_token == "FAILED" and reason_token is None:
+                        reason_token = local_reasons.get(idx)
+                    if status_token not in STATUS_CN and status_token != "OJ_AC":
+                        continue
+                    done = max(done, idx)
+                    if status_token == "OJ_AC":
+                        failure_map.pop(idx, None)
+                        refresh_failures()
+                        self._update(tid, done=min(done, total), detail=f"第 {idx} 题 AC")
+                        log(f"[{tid}] 第 {idx} 题 AC")
+                    else:
+                        failure_map[idx] = fail_text(idx, "当前题", status_token, reason_token)
+                        refresh_failures()
+                        self._update(tid, done=min(done, total), detail=failure_map[idx])
+                        log(f"[{tid}] {failure_map[idx]}")
         finally:
             if self.stop_requested:
                 kill_process_tree(proc)
@@ -613,6 +783,7 @@ class Board:
                         if p.is_dir() and p.name not in before_dirs]
         ac = failed = 0
         finished_total = total
+        failures = []
         if new_dirs:
             batch_dir = max(new_dirs, key=lambda p: p.stat().st_mtime)
             rec_path = batch_dir / "batch_record.json"
@@ -621,31 +792,44 @@ class Board:
                     rec = json.loads(rec_path.read_text(encoding="utf-8"))
                     probs = rec.get("problems") or []
                     finished_total = len(probs) or total
-                    for p in probs:
+                    for order_idx, p in enumerate(probs, 1):
                         st = p.get("status") or p.get("final_status") or ""
+                        pid = p.get("problem_id") or p.get("id") or ""
                         if st == "OJ_AC":
                             ac += 1
                         else:
                             failed += 1
+                            cn = describe_failure(st, p.get("failure_reason"),
+                                                  p.get("last_local_failure"))
+                            failures.append(f"第 {order_idx} 题 {pid}：{cn}")
                 except Exception:  # noqa: BLE001
                     pass
         if ac + failed == 0:
             # fall back to parsed stdout
-            failed = max(0, total - done)
-            ac = max(0, done - failed)
+            failures = [failure_map[key] for key in sorted(failure_map)]
+            failed = max(len(failures), total - done)
+            ac = max(0, total - failed)
             finished_total = total
         status = "done" if failed == 0 else "partial"
-        detail = f"AC {ac}/{finished_total}" + (f"，未通过 {failed}" if failed else "")
+        if failures:
+            detail = f"AC {ac}/{finished_total}，未通过 {failed}：" + "；".join(failures[:3])
+            if len(failures) > 3:
+                detail += f" 等 {len(failures)} 题"
+            for item in failures:
+                log(f"[{tid}] {item}")
+        else:
+            detail = f"AC {ac}/{finished_total}" + (f"，未通过 {failed}" if failed else "")
         ts = now_str()
         self._update(tid, done=finished_total, total=finished_total, ac=ac, failed=failed,
-                     status=status, detail=detail, finished_at=ts)
+                     status=status, detail=detail[:400], failures=failures[-8:],
+                     finished_at=ts)
         with self.lock:
             if tid in self.rows:  # only remember if the link is still in the taskbook
                 self.state[tid] = {
                     "status": "DONE" if failed == 0 else "PARTIAL",
                     "name": self.rows[tid]["name"],
                     "total": finished_total, "ac": ac, "failed": failed,
-                    "time": ts, "detail": detail,
+                    "time": ts, "detail": detail[:400],
                 }
                 self._save_state()
         return False
@@ -740,7 +924,8 @@ PAGE_TEMPLATE = """<!doctype html>
   .badge.partial { color: #b45309; background: #fef3c7; }
   .badge.failed { color: #b91c1c; background: #fee2e2; }
   .badge.stopped { color: #475569; background: #e2e8f0; }
-  .detail { grid-column: 1 / -1; margin-top: -2px; font-size: 12px; color: #6b7280; }
+  .detail { grid-column: 1 / -1; margin-top: -2px; font-size: 12px; color: #6b7280;
+            white-space: normal; line-height: 1.55; }
 </style>
 </head>
 <body>
@@ -752,7 +937,7 @@ PAGE_TEMPLATE = """<!doctype html>
     <button class="danger" id="stop" onclick="stopNow()">⏹ 停止 <kbd>F9</kbd></button>
   </div>
 </header>
-<div id="hint">把题单链接粘贴到 <code>LocalJudgeAgent\\taskbook.txt</code> 并保存，进度条会自动出现在下方。
+<div id="hint">把题单链接或比赛链接粘贴到 <code>LocalJudgeAgent\\taskbook.txt</code> 并保存，进度条会自动出现在下方。
 删掉记事本里的链接，对应的进度条也会消失。运行中点 <b>停止</b> 或按 <b>F9</b> 会立即中止当前题目并暂停队列，再点开始可重新运行。</div>
 <main id="rows"></main>
 <script>
@@ -795,7 +980,7 @@ function render() {
   }
   const rows = board.rows || [];
   if (!rows.length) {
-    rowsEl.innerHTML = '<div class="empty">任务本里还没有题单链接。把链接贴进 taskbook.txt 并保存，这里就会出现进度条。</div>';
+    rowsEl.innerHTML = '<div class="empty">任务本里还没有题单/比赛链接。把链接贴进 taskbook.txt 并保存，这里就会出现进度条。</div>';
     return;
   }
   rowsEl.innerHTML = rows.map(r => {
@@ -809,11 +994,11 @@ function render() {
     const css = STATUS_CSS[r.status] || 'pending';
     const label = STATUS_TEXT[r.status] || '待运行';
     const cnt = total ? done + '/' + total : (r.status === 'expanding' ? '…' : '0');
-    const name = r.name || ('题单编号 ' + r.tid);
+    const name = r.name || ((r.kind === 'contest' ? '比赛 ' : '题单编号 ') + (r.source_id || r.tid));
     const detail = r.detail ? '<div class="detail">' + esc(r.detail) + '</div>' : '';
     const shimmer = (r.status === 'running' || r.status === 'expanding') ? ' shimmer' : '';
     return '<div class="row ' + css + '">' +
-      '<div class="meta"><span class="tid">' + esc(r.tid) + '</span>' +
+      '<div class="meta"><span class="tid">' + esc(r.source_id || r.tid) + '</span>' +
       '<span class="name" title="' + esc(name) + '">' + esc(name) + '</span></div>' +
       '<div class="barwrap"><div class="bar ' + css + shimmer + '" style="width:' + pct + '%"></div></div>' +
       '<div class="num">' + cnt + '</div>' +
@@ -900,6 +1085,7 @@ def _public_config():
         "provider": str(cfg.get("provider") or ""),
         "api_base": str(cfg.get("api_base") or DEFAULT_API_BASE),
         "model": str(cfg.get("model") or DEFAULT_MODEL),
+        "captcha_wait": normalize_captcha_wait(cfg.get("captcha_wait", DEFAULT_CAPTCHA_WAIT)),
     }
 
 
@@ -1001,6 +1187,9 @@ class Handler(BaseHTTPRequestHandler):
             api_base = str(payload.get("api_base") or "").strip()
             model = str(payload.get("model") or "").strip()
             provider = str(payload.get("provider") or "").strip()
+            has_api_fields = any(k in payload for k in ("api_key", "api_base", "model", "provider"))
+            if "captcha_wait" in payload:
+                cfg["captcha_wait"] = normalize_captcha_wait(payload.get("captcha_wait"))
             if api_key:
                 cfg["api_key"] = api_key
             if provider:
@@ -1009,14 +1198,15 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["api_base"] = api_base.rstrip("/")
             if model:
                 cfg["model"] = model
-            if not str(cfg.get("api_base") or "").strip():
-                cfg["api_base"] = DEFAULT_API_BASE
-            if not str(cfg.get("model") or "").strip():
-                cfg["model"] = DEFAULT_MODEL
-            if not str(cfg.get("api_key") or "").strip():
-                self._send(400, json.dumps({"ok": False, "error": "请先填写 API Key"},
-                                           ensure_ascii=False))
-                return
+            if has_api_fields:
+                if not str(cfg.get("api_base") or "").strip():
+                    cfg["api_base"] = DEFAULT_API_BASE
+                if not str(cfg.get("model") or "").strip():
+                    cfg["model"] = DEFAULT_MODEL
+                if not str(cfg.get("api_key") or "").strip():
+                    self._send(400, json.dumps({"ok": False, "error": "请先填写 API Key"},
+                                               ensure_ascii=False))
+                    return
             try:
                 _write_config(cfg)
             except Exception as exc:  # noqa: BLE001

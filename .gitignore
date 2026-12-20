@@ -18,6 +18,7 @@ __pycache__/
 *.pyc
 
 # 构建产物
+mingw64/
 build/
 dist/
 *.spec

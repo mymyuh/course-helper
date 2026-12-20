@@ -17,6 +17,7 @@ import requests
 from codeforces import CodeforcesError, load_or_fetch as load_or_fetch_codeforces
 from luogu import LuoguError, load_or_fetch
 from oj import OpenJudgeError, TokenNotConfigured, get_auth, judge
+from winutil import HIDDEN_CREATIONFLAGS
 
 
 def _project_root():
@@ -41,10 +42,11 @@ def _load_local_config():
         "model": "LOCALJUDGE_MODEL",
         "ollama_url": "LOCALJUDGE_OLLAMA_URL",
         "gxx": "LOCALJUDGE_GXX",
+        "captcha_wait": "LOCALJUDGE_CAPTCHA_WAIT",
     }
     for key, env_name in mapping.items():
         value = data.get(key)
-        if value and not os.environ.get(env_name):
+        if value not in (None, "") and not os.environ.get(env_name):
             os.environ[env_name] = str(value)
 
 
@@ -72,9 +74,81 @@ def api_chat_url():
     return base + "/v1/chat/completions"
 
 
-def find_gxx():
-    """Locate g++ via env, PATH, then common Windows install locations."""
-    candidates = [os.environ.get("LOCALJUDGE_GXX"), shutil.which("g++")]
+def bundled_gxx():
+    """Portable MinGW shipped inside the app folder (v1.3+)."""
+    for relative in ("mingw64/bin/g++.exe", "mingw64/bin/x86_64-w64-mingw32-g++.exe"):
+        candidate = ROOT / relative
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _glob_first(patterns):
+    import glob
+    for pattern in patterns:
+        try:
+            matches = sorted(glob.glob(pattern), reverse=True)
+        except Exception:
+            matches = []
+        for match in matches:
+            if Path(match).is_file():
+                return match
+    return None
+
+
+def _scan_windows_gxx():
+    """Scan common Windows install locations for g++.exe (fallback only)."""
+    drives = []
+    for letter in "CDEF":
+        root = f"{letter}:\\"
+        if os.path.isdir(root):
+            drives.append(root)
+    patterns = []
+    for drive in drives:
+        patterns += [
+            f"{drive}CLion*\\bin\\mingw\\bin\\g++.exe",
+            f"{drive}JetBrains\\CLion*\\bin\\mingw\\bin\\g++.exe",
+            f"{drive}Dev-Cpp\\MinGW64\\bin\\g++.exe",
+            f"{drive}Dev-Cpp\\TDM-GCC-64\\bin\\g++.exe",
+            f"{drive}Dev-Cpp\\MinGW32\\bin\\g++.exe",
+            f"{drive}Dev-Cpp\\bin\\g++.exe",
+            f"{drive}msys64\\mingw64\\bin\\g++.exe",
+            f"{drive}msys64\\ucrt64\\bin\\g++.exe",
+            f"{drive}msys64\\clang64\\bin\\g++.exe",
+            f"{drive}mingw64\\bin\\g++.exe",
+            f"{drive}TDM-GCC-64\\bin\\g++.exe",
+            f"{drive}w64devkit\\bin\\g++.exe",
+            f"{drive}winlibs*\\mingw64\\bin\\g++.exe",
+            f"{drive}Program Files\\CodeBlocks\\MinGW\\bin\\g++.exe",
+            f"{drive}Program Files (x86)\\CodeBlocks\\MinGW\\bin\\g++.exe",
+            f"{drive}Program Files\\Dev-Cpp\\MinGW64\\bin\\g++.exe",
+            f"{drive}Program Files (x86)\\Dev-Cpp\\MinGW64\\bin\\g++.exe",
+            f"{drive}Program Files\\Embarcadero\\Dev-C++\\MinGW64\\bin\\g++.exe",
+            f"{drive}Program Files (x86)\\Embarcadero\\Dev-C++\\MinGW64\\bin\\g++.exe",
+            f"{drive}Program Files\\Red Panda Dev-C++\\Mingw64\\bin\\g++.exe",
+            f"{drive}Program Files\\JetBrains\\CLion*\\bin\\mingw\\bin\\g++.exe",
+            f"{drive}Program Files\\Qt\\Qt*\\Tools\\mingw*\\bin\\g++.exe",
+            f"{drive}Qt\\Qt*\\Tools\\mingw*\\bin\\g++.exe",
+        ]
+    local = os.environ.get("LOCALAPPDATA") or ""
+    if local:
+        patterns += [
+            f"{local}\\Programs\\CLion*\\bin\\mingw\\bin\\g++.exe",
+            f"{local}\\Programs\\Dev-Cpp\\MinGW64\\bin\\g++.exe",
+        ]
+    return _glob_first(patterns)
+
+
+_GXX_CACHE = []
+
+
+def find_gxx(refresh=False):
+    """Locate g++: env -> bundled MinGW -> PATH -> common Windows installs."""
+    if _GXX_CACHE and not refresh:
+        cached = _GXX_CACHE[0]
+        if cached is None or Path(cached).is_file():
+            return cached
+    candidates = [os.environ.get("LOCALJUDGE_GXX"), bundled_gxx(), shutil.which("g++")]
     if os.name == "nt":
         candidates += [
             r"D:\CLion 2026.2.1\bin\mingw\bin\g++.exe",
@@ -85,10 +159,15 @@ def find_gxx():
             r"C:\TDM-GCC-64\bin\g++.exe",
             r"C:\Program Files\CodeBlocks\MinGW\bin\g++.exe",
         ]
+    found = None
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
-            return candidate
-    return None
+            found = candidate
+            break
+    if found is None and os.name == "nt":
+        found = _scan_windows_gxx()
+    _GXX_CACHE[:] = [found]
+    return found
 
 
 def binary_path(run_dir):
@@ -196,32 +275,60 @@ def extract_code(response):
     raise ValueError("No C++ code found in model response")
 
 
+def compiler_env(gxx):
+    env = os.environ.copy()
+    if gxx:
+        env["PATH"] = str(Path(gxx).parent) + os.pathsep + env.get("PATH", "")
+    return env
+
+
 def compile_code(main_cpp, binary):
     started = time.perf_counter()
-    result = subprocess.run(
-        [find_gxx() or "g++", "-std=c++17", "-O2", str(main_cpp), "-o", str(binary)],
-        text=True, capture_output=True, check=False,
-    )
+    gxx = find_gxx() or "g++"
+    env = compiler_env(gxx)
+    standards = ["c++17", "c++14", "c++11"]
+    stdout = stderr = ""
+    return_code = 1
+    used_standard = standards[0]
+    for index, standard in enumerate(standards):
+        result = subprocess.run(
+            [gxx, f"-std={standard}", "-O2", str(main_cpp), "-o", str(binary)],
+            text=True, capture_output=True, check=False, env=env,
+            creationflags=HIDDEN_CREATIONFLAGS,
+        )
+        stdout, stderr = result.stdout, result.stderr
+        return_code = result.returncode
+        used_standard = standard
+        if return_code == 0:
+            break
+        # Old MinGW builds do not know -std=c++17 / c++14.  Only retry when the
+        # compiler rejected the flag itself, not on a genuine source error.
+        unsupported = re.search(
+            r"(unrecognized command[- ]line option|not supported|invalid argument).{0,40}"
+            r"-std=|(-std=c\+\+\d+).{0,40}(not supported|unrecognized|unknown)",
+            stderr or "", re.I,
+        )
+        if not unsupported or index == len(standards) - 1:
+            break
     return {
-        "return_code": result.returncode,
-        "stdout": result.stdout,
-        "stderr": result.stderr,
+        "return_code": return_code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "standard": used_standard,
         "time_sec": time.perf_counter() - started,
     }
 
 
 def run_samples(binary, samples):
     results = []
-    env = os.environ.copy()
-    gxx = find_gxx()
-    if gxx:
-        env["PATH"] = str(Path(gxx).parent) + os.pathsep + env.get("PATH", "")
+    env = compiler_env(find_gxx())
     for index, sample in enumerate(samples, 1):
         started = time.perf_counter()
         try:
             run = subprocess.run(
                 [str(binary)], input=sample["input"], text=True,
                 capture_output=True, timeout=RUN_TIMEOUT_SEC, check=False, env=env,
+                creationflags=HIDDEN_CREATIONFLAGS,
             )
             elapsed = time.perf_counter() - started
             if run.returncode != 0:
@@ -475,12 +582,13 @@ def repair_current_oj(run_dir):
                       append_feedback=False)
 
 
-def resume_luogu_submission(run_dir, skip_captcha=False):
+def resume_luogu_submission(run_dir, skip_captcha=False, captcha_wait=None):
     started = time.perf_counter()
     run_dir = run_dir.resolve()
     record_path = run_dir / "record.json"
     record = json.loads(record_path.read_text(encoding="utf-8"))
     problem = load_resume_problem(run_dir, record)
+    contest_id = record.get("contest_id") or problem.get("contest_id")
     if problem.get("platform") == "codeforces" or not record.get("final_sample_passed"):
         print("[Resume] a prepared Luogu submission is required")
         return 1
@@ -490,11 +598,12 @@ def resume_luogu_submission(run_dir, skip_captcha=False):
         print("[Resume] SUBMISSION_SOURCE_MISMATCH")
         return 1
     digest = hashlib.sha256(submission.read_bytes()).hexdigest()
-    from luogu_main import (LuoguCaptchaRequired, LuoguLoginRequired,
-                            MainSiteError, submit_and_wait)
+    from luogu_main import (LuoguCaptchaRequired, LuoguCaptchaTimeout,
+                            LuoguLoginRequired, MainSiteError, submit_and_wait)
     try:
         result = submit_and_wait(problem["problem_id"], submission.read_text(encoding="utf-8"),
-                                 run_dir / "browser_debug", skip_captcha=skip_captcha)
+                                 run_dir / "browser_debug", skip_captcha=skip_captcha,
+                                 contest_id=contest_id, captcha_wait=captcha_wait)
         record["oj"] = result
         record.setdefault("oj_history", []).append({
             "attempt": len(record.get("oj_history", [])) + 1,
@@ -507,6 +616,14 @@ def resume_luogu_submission(run_dir, skip_captcha=False):
         record["failure_reason"] = None if result["status"] != "OJ_UNKNOWN" else "OJ_RESULT_TIMEOUT"
         return_code = 0 if result["status"] != "OJ_UNKNOWN" else 1
         print(f"[OJ] {result['status']}")
+    except LuoguCaptchaTimeout as exc:
+        record["oj"] = {"provider": "luogu-main", "submitted": False,
+                        "status": "CAPTCHA_TIMEOUT", "raw_status": str(exc),
+                        "submission_sha256": digest}
+        record["final_status"] = "CAPTCHA_TIMEOUT"
+        record["failure_reason"] = "LUOGU_CAPTCHA_TIMEOUT"
+        return_code = 2
+        print("[OJ] CAPTCHA_TIMEOUT")
     except LuoguCaptchaRequired:
         record["oj"] = {"provider": "luogu-main", "submitted": False,
                         "status": "CAPTCHA_SKIPPED", "submission_sha256": digest}
@@ -677,6 +794,10 @@ def main():
     parser.add_argument("--oj-score", type=float)
     parser.add_argument("--oj-record-id")
     parser.add_argument("--skip-captcha", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--contest-id", "--contestId", dest="contest_id", default=None,
+                        help="Luogu contest id; submissions are recorded in that contest")
+    parser.add_argument("--captcha-wait", dest="captcha_wait", type=int, default=None,
+                        help="seconds to wait for manual CAPTCHA (0 = wait until solved)")
     parser.add_argument("--repair-current-oj", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.problem_path and args.legacy_problem_path:
@@ -691,7 +812,8 @@ def main():
         if args.submit_main:
             if args.submit_cf or args.refresh_cf_verdict or args.oj_result:
                 parser.error("--submit-main cannot be combined with another resume action")
-            return resume_luogu_submission(args.resume, skip_captcha=args.skip_captcha)
+            return resume_luogu_submission(args.resume, skip_captcha=args.skip_captcha,
+                                           captcha_wait=args.captcha_wait)
         if args.submit_cf and args.refresh_cf_verdict:
             parser.error("--submit-cf and --refresh-cf-verdict are mutually exclusive")
         if args.refresh_cf_verdict:
@@ -744,7 +866,7 @@ def main():
         if is_codeforces_id:
             problem, _ = load_or_fetch_codeforces(problem_argument.name)
         elif is_bare_luogu_id:
-            problem, _ = load_or_fetch(problem_argument.name)
+            problem, _ = load_or_fetch(problem_argument.name, contest_id=args.contest_id)
         else:
             problem_path = problem_argument or ROOT / "problem.json"
             problem = json.loads(problem_path.read_text(encoding="utf-8"))
@@ -765,6 +887,8 @@ def main():
         "oj": {"provider": "luogu-open", "submitted": False},
         "oj_repair_attempts": 0, "oj_history": [],
         "platform": problem.get("platform", "luogu"),
+        "contest_id": str(args.contest_id) if args.contest_id else (
+            str(problem.get("contest_id")) if problem.get("contest_id") else None),
         "rating": problem.get("rating"), "tags": problem.get("tags", []),
     }
     print(f"[Problem] {problem['problem_id']} {problem['title']}")
@@ -773,6 +897,7 @@ def main():
     last_reason = None
     try:
         if find_gxx() is None:
+            last_reason = "GXX_NOT_FOUND"
             raise FileNotFoundError("g++ not found")
         for version in range(MAX_REPAIRS + 1):
             label = f"v{version}"
@@ -814,6 +939,7 @@ def main():
                     print("[Result] SAMPLE AC")
                     break
             failure, last_reason = failure_feedback(problem, compile_result, sample_results)
+            record["last_local_failure"] = last_reason
             if version == MAX_REPAIRS:
                 last_reason = "MAX_REPAIRS_EXCEEDED"
                 break
@@ -839,12 +965,13 @@ def main():
                     record["oj"].update({"status": "OJ_UNKNOWN", "raw_status": type(exc).__name__})
                     print(f"[OJ] FAILED: {exc}")
             elif args.submit_main:
-                from luogu_main import (LuoguCaptchaRequired, LuoguLoginRequired,
-                                        MainSiteError, submit_and_wait)
+                from luogu_main import (LuoguCaptchaRequired, LuoguCaptchaTimeout,
+                                        LuoguLoginRequired, MainSiteError, submit_and_wait)
                 try:
                     record["oj"] = submit_and_wait(
                         problem["problem_id"], final_code, run_dir / "browser_debug",
-                        skip_captcha=args.skip_captcha)
+                        skip_captcha=args.skip_captcha, contest_id=record.get("contest_id"),
+                        captcha_wait=args.captcha_wait)
                     print(f"[OJ] {record['oj']['status']}")
                     record["oj_history"].append({
                         "attempt": 1, "provider": "luogu-main",
@@ -854,6 +981,13 @@ def main():
                         "submission_sha256": record["oj"]["submission_sha256"],
                         "reported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
                     })
+                except LuoguCaptchaTimeout as exc:
+                    digest = hashlib.sha256(submission.read_bytes()).hexdigest()
+                    record["oj"].update({"provider": "luogu-main", "submitted": False,
+                                         "status": "CAPTCHA_TIMEOUT", "raw_status": str(exc),
+                                         "submission_sha256": digest})
+                    record["failure_reason"] = "LUOGU_CAPTCHA_TIMEOUT"
+                    print("[OJ] CAPTCHA_TIMEOUT")
                 except LuoguCaptchaRequired:
                     digest = hashlib.sha256(submission.read_bytes()).hexdigest()
                     record["oj"].update({"provider": "luogu-main", "submitted": False,
@@ -903,7 +1037,7 @@ def main():
         record["total_time_sec"] = time.perf_counter() - started
         record["finished_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
         oj_status = record.get("oj", {}).get("status")
-        if oj_status in {"CAPTCHA_SKIPPED", "LOGIN_REQUIRED"}:
+        if oj_status in {"CAPTCHA_SKIPPED", "CAPTCHA_TIMEOUT", "LOGIN_REQUIRED"}:
             record["final_status"] = oj_status
         elif record["oj"].get("submitted") and oj_status:
             record["final_status"] = oj_status

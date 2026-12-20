@@ -206,7 +206,7 @@
   .badge.stopped { color: #475569; background: #e2e8f0; }
   .detail {
     grid-column: 1 / -1; margin-top: -3px; font-size: 12px; color: #64748b;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    white-space: normal; line-height: 1.55;
   }
   @media (max-width: 760px) {
     .row { grid-template-columns: minmax(140px, 1fr) 1.2fr 52px 68px; gap: 8px; padding: 9px 10px; }
@@ -240,6 +240,19 @@
       <span class="status-text info" id="loginMsg"></span>
     </div>
     <div class="hint login-note">首次使用（或登录失效）时点「登录洛谷」，会弹出一个浏览器窗口：在里面输入洛谷账号密码或扫码登录，看到页面右上角显示你的用户名后会自动保存，窗口可自行关闭。登录状态只保存在本机，不会上传到任何地方。</div>
+    <div class="field" style="margin-top:12px">
+      <label for="captchaWait">验证码等待</label>
+      <select id="captchaWait" style="flex:0 0 240px">
+        <option value="15">15 秒</option>
+        <option value="30">30 秒</option>
+        <option value="45">45 秒</option>
+        <option value="60" selected>60 秒</option>
+        <option value="90">90 秒</option>
+        <option value="0">一直等到输完（不超时）</option>
+      </select>
+      <span class="status-text info" id="captchaStatus"></span>
+    </div>
+    <div class="hint login-note">遇到验证码时浏览器窗口不会立刻关闭，会按这里选择的时间等待你在窗口里输入验证码，输完自动继续提交；超时会跳过该题并记录原因。</div>
   </section>
 
   <section class="card">
@@ -280,11 +293,11 @@
 
   <section class="card">
     <div class="card-head">
-      <div class="step-title"><span class="step-no">3</span>题单链接</div>
-      <div class="hint">每行一个题单链接或 7 位题单编号，修改后自动保存</div>
+      <div class="step-title"><span class="step-no">3</span>题单 / 比赛链接</div>
+      <div class="hint">每行一个题单链接、比赛链接或 7 位题单编号，修改后自动保存</div>
     </div>
     <textarea class="links" id="links" spellcheck="false"
-              placeholder="https://www.luogu.com.cn/training/1062908&#10;https://www.luogu.com.cn/training/1062909"></textarea>
+              placeholder="https://www.luogu.com.cn/training/1062908&#10;https://www.luogu.com.cn/contest/357697"></textarea>
     <div class="field" style="margin-top:10px">
       <span class="status-text info" id="linksStatus"></span>
     </div>
@@ -326,6 +339,8 @@ const loginText = document.getElementById('loginText');
 const loginBtn = document.getElementById('loginBtn');
 const checkLoginBtn = document.getElementById('checkLoginBtn');
 const loginMsg = document.getElementById('loginMsg');
+const captchaWaitEl = document.getElementById('captchaWait');
+const captchaStatus = document.getElementById('captchaStatus');
 
 let board = { rows: [], running: null, busy: false, stopping: false };
 let loginState = { logged_in: null, name: '', login_running: false, checking: false, message: '' };
@@ -430,12 +445,12 @@ function render() {
   updatePill(rows);
   if (!rows.length) {
     summaryEl.textContent = '';
-    rowsEl.innerHTML = '<div class="empty">还没有题单。请在上方粘贴题单链接，然后点击「开始运行」。</div>';
+    rowsEl.innerHTML = '<div class="empty">还没有题单或比赛。请在上方粘贴题单/比赛链接，然后点击「开始运行」。</div>';
     return;
   }
   const doneCount = rows.filter(r => r.status === 'done').length;
   const acSum = rows.reduce((n, r) => n + (r.ac || 0), 0);
-  summaryEl.textContent = `共 ${rows.length} 个题单 · 已完成 ${doneCount} 个 · 已 AC ${acSum} 题`;
+  summaryEl.textContent = `共 ${rows.length} 个题单/比赛 · 已完成 ${doneCount} 个 · 已 AC ${acSum} 题`;
   rowsEl.innerHTML = rows.map(r => {
     const total = r.total || 0;
     const done = Math.min(r.done || 0, total || 1e9);
@@ -445,11 +460,11 @@ function render() {
     const css = STATUS_CSS[r.status] || 'pending';
     const label = STATUS_TEXT[r.status] || '待运行';
     const cnt = total ? done + '/' + total : (r.status === 'expanding' ? '…' : '0');
-    const name = r.name || ('题单编号 ' + r.tid);
+    const name = r.name || ((r.kind === 'contest' ? '比赛 ' : '题单编号 ') + (r.source_id || r.tid));
     const shimmer = (r.status === 'running' || r.status === 'expanding') ? ' shimmer' : '';
     const detail = r.detail ? '<div class="detail" title="' + esc(r.detail) + '">' + esc(r.detail) + '</div>' : '';
     return '<div class="row ' + css + '">' +
-      '<div class="meta"><span class="tid">' + esc(r.tid) + '</span>' +
+      '<div class="meta"><span class="tid">' + esc(r.source_id || r.tid) + '</span>' +
       '<span class="name" title="' + esc(name) + '">' + esc(name) + '</span></div>' +
       '<div class="barwrap"><div class="bar ' + css + shimmer + '" style="width:' + pct + '%"></div></div>' +
       '<div class="num">' + cnt + '</div>' +
@@ -515,6 +530,9 @@ async function loadInitial() {
     apiKeyMasked = cfg.api_key_masked || '';
     apiBaseInput.value = cfg.api_base || '';
     modelInput.value = cfg.model || '';
+    if (cfg.captcha_wait !== undefined && cfg.captcha_wait !== null) {
+      captchaWaitEl.value = String(cfg.captcha_wait);
+    }
     providerEl.value = (cfg.provider && PROVIDERS[cfg.provider])
       ? cfg.provider : inferProvider(apiBaseInput.value);
     applyProviderModels(providerEl.value);
@@ -646,7 +664,7 @@ async function startNow() {
   const saved = await saveLinks(true);
   if (!saved) return;
   if (!linksInput.value.trim()) {
-    setStatus(linksStatus, '请先填写至少一个题单链接', 'err');
+    setStatus(linksStatus, '请先填写至少一个题单或比赛链接', 'err');
     linksInput.focus();
     return;
   }
@@ -673,6 +691,26 @@ async function stopNow() {
   } catch (e) {}
   refresh();
 }
+
+captchaWaitEl.addEventListener('change', async () => {
+  const value = captchaWaitEl.value;
+  setStatus(captchaStatus, '正在保存…', 'info');
+  try {
+    const res = await fetch('/api/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ captcha_wait: Number(value) })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setStatus(captchaStatus, data.error || '保存失败', 'err');
+      return;
+    }
+    if (data.captcha_wait !== undefined) captchaWaitEl.value = String(data.captcha_wait);
+    setStatus(captchaStatus, '✓ 已保存', 'ok');
+  } catch (e) {
+    setStatus(captchaStatus, '保存失败，请重试', 'err');
+  }
+});
 
 providerEl.addEventListener('change', () => {
   const pid = providerEl.value;
