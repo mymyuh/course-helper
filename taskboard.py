@@ -1,0 +1,885 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""洛谷团队作业 · 任务本进度面板（本地网页控制台）
+
+启动后会在浏览器打开 http://127.0.0.1:8765/ ：
+  - 监视 taskbook.txt，粘贴题单链接保存后自动出现进度条
+  - 按钮 / 热键 F8 开始运行；可勾选"粘贴后自动开始"
+  - 每个题单一条进度条，跑完后留在页面上
+  - 从 taskbook.txt 删掉链接，对应进度条自动消失
+"""
+
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent).resolve()
+PY = sys.executable
+BOOK = ROOT / "taskbook.txt"
+STATE = ROOT / "taskbook_state.json"
+CONFIG_FILE = ROOT / "config.json"
+BENCH_DIR = ROOT / "benchmarks"
+BATCH_RUNS = ROOT / "batch_runs"
+
+DEFAULT_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DEFAULT_MODEL = "deepseek-v4.1-flash"
+
+URL_RE = re.compile(r"training/(\d+)")
+BARE_ID_RE = re.compile(r"^\s*(\d{6,})\s*$")
+PROG_RE = re.compile(r"\[(\d+)/(\d+)\]\s+(\S+)")
+CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+
+LOG_FILE = ROOT / "taskboard.log"
+
+
+def now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def log(msg):
+    line = f"[{now_str()}] {msg}"
+    print(line, flush=True)
+    try:
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
+
+
+def session_kwargs():
+    """Make child processes killable together with their descendants."""
+    if os.name == "nt":
+        return {}
+    return {"start_new_session": True}
+
+
+def kill_process_tree(proc):
+    """Force-kill a child process and everything it spawned (Windows + POSIX)."""
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=15)
+        else:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
+            except Exception:
+                proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
+                except Exception:
+                    proc.kill()
+    except Exception as exc:  # noqa: BLE001
+        log(f"kill process {pid} failed: {exc}")
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
+class Board:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.rows = {}            # tid -> row dict
+        self.order = []           # tids, in taskbook order
+        self.running = None       # tid currently being worked on
+        self.auto = True
+        self.worker_alive = False
+        self.current_proc = None  # active fetch_training.py / batch.py child
+        self.stop_requested = False
+        self.stopping = False
+        self.auto_paused = False  # set after stop(): no auto-restart until explicit start
+        self.state = self._load_state()
+
+    # ---------- persistence ----------
+    def _load_state(self):
+        try:
+            return json.loads(STATE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_state(self):
+        try:
+            tmp = STATE.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=2) + "\n",
+                           encoding="utf-8")
+            tmp.replace(STATE)
+        except Exception as exc:  # noqa: BLE001
+            print("[state] 保存失败:", exc, flush=True)
+
+    # ---------- taskbook parsing ----------
+    def parse_book(self):
+        try:
+            text = BOOK.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            return []
+        out = []
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = URL_RE.search(line) or BARE_ID_RE.match(line)
+            if not m:
+                continue
+            tid = m.group(1)
+            if tid not in out:
+                out.append(tid)
+        return out
+
+    # ---------- periodic scan ----------
+    def scan(self):
+        ids = self.parse_book()
+        with self.lock:
+            for tid in ids:
+                if tid in self.rows:
+                    continue
+                st = self.state.get(tid) or {}
+                row = {
+                    "tid": tid,
+                    "name": st.get("name") or "",
+                    "status": "pending",
+                    "total": int(st.get("total") or 0),
+                    "done": 0,
+                    "ac": int(st.get("ac") or 0),
+                    "failed": int(st.get("failed") or 0),
+                    "detail": "",
+                    "started_at": "",
+                    "finished_at": st.get("time") or "",
+                }
+                if st.get("status") == "DONE" and row["total"]:
+                    row.update(status="done", done=row["total"],
+                               ac=row["ac"] or row["total"],
+                               failed=row["failed"],
+                               detail=st.get("detail") or "")
+                self.rows[tid] = row
+            for tid in list(self.rows):
+                if tid not in ids and tid != self.running:
+                    self.rows.pop(tid, None)
+                    if tid in self.state:
+                        self.state.pop(tid, None)
+                        self._save_state()
+            self.order = [t for t in ids if t in self.rows]
+
+    # ---------- queue / worker ----------
+    def maybe_autostart(self):
+        with self.lock:
+            if self.auto and not self.auto_paused and not self.worker_alive:
+                pending = [t for t in self.order
+                           if self.rows.get(t, {}).get("status") == "pending"]
+                if pending:
+                    self._spawn(pending)
+
+    def start(self):
+        with self.lock:
+            if self.worker_alive:
+                return False
+            self.auto_paused = False
+            self.stop_requested = False
+            pending = [t for t in self.order
+                       if self.rows.get(t, {}).get("status") in ("pending", "failed", "stopped")]
+            if not pending:
+                return False
+            self._spawn(pending)
+            return True
+
+    def stop(self):
+        """Abort the current run and its child processes; keep the queue paused."""
+        with self.lock:
+            if not self.worker_alive:
+                return False
+            if self.stopping:
+                return True
+            self.stop_requested = True
+            self.stopping = True
+            self.auto_paused = True
+            proc = self.current_proc
+            if self.running and self.running in self.rows:
+                self.rows[self.running]["detail"] = "正在停止…"
+        log(f"stop requested (pid={getattr(proc, 'pid', None)})")
+        if proc is not None:
+            threading.Thread(target=kill_process_tree, args=(proc,), daemon=True).start()
+        return True
+
+    def _track_proc(self, proc):
+        with self.lock:
+            self.current_proc = proc
+            stop = self.stop_requested
+        if stop:
+            kill_process_tree(proc)
+
+    def _untrack_proc(self, proc):
+        with self.lock:
+            if self.current_proc is proc:
+                self.current_proc = None
+
+    def _interruptible_sleep(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.stop_requested:
+                return True
+            time.sleep(0.1)
+        return self.stop_requested
+
+    def _spawn(self, pending):
+        self.worker_alive = True
+        threading.Thread(target=self._work, args=(pending,), daemon=True).start()
+
+    def _work(self, pending):
+        try:
+            for tid in pending:
+                with self.lock:
+                    if self.stop_requested:
+                        break
+                    if tid not in self.rows or tid not in self.parse_book():
+                        continue
+                    self.running = tid
+                    self.rows[tid].update(status="expanding", detail="正在展开题单…",
+                                          started_at=now_str())
+                try:
+                    stopped = self._run_single(tid)
+                    if stopped:
+                        with self.lock:
+                            row = self.rows.get(tid)
+                            if row:
+                                row.update(status="stopped", detail="已手动停止，可点开始重新运行",
+                                           finished_at=now_str())
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    with self.lock:
+                        row = self.rows.get(tid)
+                        if row and self.stop_requested:
+                            row.update(status="stopped", detail="已手动停止，可点开始重新运行",
+                                       finished_at=now_str())
+                        elif row:
+                            row.update(status="failed", detail=f"异常: {exc}"[:200],
+                                       finished_at=now_str())
+                    if self.stop_requested:
+                        break
+                finally:
+                    with self.lock:
+                        self.running = None
+        finally:
+            with self.lock:
+                self.worker_alive = False
+                self.running = None
+                self.current_proc = None
+                self.stop_requested = False
+                self.stopping = False
+
+    def _update(self, tid, **kwargs):
+        with self.lock:
+            row = self.rows.get(tid)
+            if row is not None:
+                row.update(kwargs)
+
+    def _find_benchmark(self, tid, before_mtime):
+        best = None
+        for path in BENCH_DIR.glob(f"training_{tid}_*.json"):
+            try:
+                mt = path.stat().st_mtime
+            except OSError:
+                continue
+            if mt >= before_mtime - 1:
+                if best is None or mt > best[0]:
+                    best = (mt, path)
+        if best:
+            return best[1]
+        # fallback: any existing benchmark with this training id
+        cands = list(BENCH_DIR.glob(f"training_{tid}_*.json"))
+        if cands:
+            return max(cands, key=lambda p: p.stat().st_mtime)
+        return None
+
+    def _run_single(self, tid):
+        """Run one training; returns True when interrupted by the stop button."""
+        # 1) expand the training list with the logged-in browser (retry on transient errors)
+        begin = time.time() - 2
+        bench = None
+        last_err = "题单展开失败"
+        for attempt in range(1, 4):
+            if self.stop_requested:
+                return True
+            if attempt > 1:
+                self._update(tid, status="expanding",
+                             detail=f"展开失败，正在重试（第 {attempt}/3 次）…")
+                if self._interruptible_sleep(2.0 * attempt):
+                    return True
+            proc = subprocess.Popen(
+                [PY, "-u", str(ROOT / "fetch_training.py"), tid, "--browser", "--no-fetch-problems"],
+                cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", env=CHILD_ENV,
+                **session_kwargs(),
+            )
+            self._track_proc(proc)
+            while proc.poll() is None:
+                if self.stop_requested:
+                    kill_process_tree(proc)
+                    break
+                time.sleep(0.15)
+            if self.stop_requested:
+                kill_process_tree(proc)
+                self._untrack_proc(proc)
+                return True
+            out, err = proc.communicate()
+            self._untrack_proc(proc)
+            rc = proc.returncode
+            bench = self._find_benchmark(tid, begin)
+            log(f"expand {tid} attempt {attempt}: rc={rc} bench={bench} "
+                f"stdout={out[:300]!r} stderr={err[:300]!r}")
+            if rc == 0 and bench is not None and bench.is_file():
+                break
+            lines = (err or out or "").strip().splitlines()
+            last_err = lines[-1] if lines else "题单展开失败"
+            bench = None
+        if bench is None or not bench.is_file():
+            if self.stop_requested:
+                return True
+            self._update(tid, status="failed", detail=last_err[:200], finished_at=now_str())
+            return False
+        data = json.loads(bench.read_text(encoding="utf-8"))
+        total = len(data.get("problems") or [])
+        name = data.get("name") or f"training_{tid}"
+        prefix = f"training_{tid}_"
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+        self._update(tid, name=name, total=total, done=0, ac=0, failed=0,
+                     status="running", detail="正在解题并提交…")
+        if total == 0:
+            self._update(tid, status="failed", detail="题单里没有题目", finished_at=now_str())
+            return False
+        if self.stop_requested:
+            return True
+
+        # 2) run batch.py, parse its stdout for live progress
+        before_dirs = set()
+        if BATCH_RUNS.is_dir():
+            before_dirs = {p.name for p in BATCH_RUNS.iterdir() if p.is_dir()}
+        proc = subprocess.Popen(
+            [PY, "-u", str(ROOT / "batch.py"), str(bench), "--real-oj"],
+            cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", bufsize=1, env=CHILD_ENV,
+            **session_kwargs(),
+        )
+        self._track_proc(proc)
+        idx = 0
+        done = 0
+        try:
+            for line in proc.stdout:
+                if self.stop_requested:
+                    break
+                line = line.rstrip("\r\n")
+                m = PROG_RE.search(line)
+                if m:
+                    idx = int(m.group(1))
+                    t = int(m.group(2))
+                    pid = m.group(3)
+                    if "already completed" in line:
+                        done = max(done, idx)
+                    else:
+                        done = max(done, idx - 1)
+                    self._update(tid, done=min(done, total),
+                                 detail=f"正在做第 {idx}/{t} 题 {pid}")
+                    continue
+                if "[Result] OJ_AC" in line:
+                    done = max(done, idx)
+                    self._update(tid, done=min(done, total), detail=f"第 {idx} 题 AC")
+                elif "[Result] FAIL" in line:
+                    done = max(done, idx)
+                    self._update(tid, done=min(done, total), detail=f"第 {idx} 题未通过")
+                elif "[OJ] CAPTCHA_SKIPPED" in line:
+                    self._update(tid, detail=f"第 {idx} 题遇到验证码，已跳过")
+        finally:
+            if self.stop_requested:
+                kill_process_tree(proc)
+            else:
+                proc.wait()
+            self._untrack_proc(proc)
+        if self.stop_requested:
+            return True
+
+        # 3) read the real result from the newest batch_record.json
+        new_dirs = []
+        if BATCH_RUNS.is_dir():
+            new_dirs = [p for p in BATCH_RUNS.iterdir()
+                        if p.is_dir() and p.name not in before_dirs]
+        ac = failed = 0
+        finished_total = total
+        if new_dirs:
+            batch_dir = max(new_dirs, key=lambda p: p.stat().st_mtime)
+            rec_path = batch_dir / "batch_record.json"
+            if rec_path.is_file():
+                try:
+                    rec = json.loads(rec_path.read_text(encoding="utf-8"))
+                    probs = rec.get("problems") or []
+                    finished_total = len(probs) or total
+                    for p in probs:
+                        st = p.get("status") or p.get("final_status") or ""
+                        if st == "OJ_AC":
+                            ac += 1
+                        else:
+                            failed += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        if ac + failed == 0:
+            # fall back to parsed stdout
+            failed = max(0, total - done)
+            ac = max(0, done - failed)
+            finished_total = total
+        status = "done" if failed == 0 else "partial"
+        detail = f"AC {ac}/{finished_total}" + (f"，未通过 {failed}" if failed else "")
+        ts = now_str()
+        self._update(tid, done=finished_total, total=finished_total, ac=ac, failed=failed,
+                     status=status, detail=detail, finished_at=ts)
+        with self.lock:
+            if tid in self.rows:  # only remember if the link is still in the taskbook
+                self.state[tid] = {
+                    "status": "DONE" if failed == 0 else "PARTIAL",
+                    "name": self.rows[tid]["name"],
+                    "total": finished_total, "ac": ac, "failed": failed,
+                    "time": ts, "detail": detail,
+                }
+                self._save_state()
+        return False
+
+    # ---------- snapshot for UI ----------
+    def snapshot(self):
+        with self.lock:
+            rows = []
+            for tid in self.order:
+                row = self.rows.get(tid)
+                if row:
+                    rows.append(dict(row))
+            return {
+                "rows": rows,
+                "running": self.running,
+                "auto": self.auto,
+                "busy": self.worker_alive,
+                "stopping": self.stopping,
+                "paused": self.auto_paused,
+                "book": str(BOOK),
+                "time": now_str(),
+            }
+
+
+BOARD = Board()
+
+PAGE_TEMPLATE = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>洛谷团队作业 · 任务本进度面板</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+         background: #f2f5f9; color: #1f2937; }
+  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
+           justify-content: space-between; gap: 16px; flex-wrap: wrap;
+           padding: 16px 24px; background: #ffffff; border-bottom: 1px solid #e5e7eb; }
+  .title { font-size: 18px; font-weight: 700; letter-spacing: .5px; }
+  .title small { font-weight: 400; color: #6b7280; font-size: 12px; margin-left: 8px; }
+  .actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .actions label { font-size: 13px; color: #374151; user-select: none; cursor: pointer; }
+  button.primary, button.danger { border: 0; border-radius: 8px; padding: 9px 18px; cursor: pointer;
+                   font-size: 14px; font-weight: 600; color: #fff; }
+  button.primary { background: #2563eb; box-shadow: 0 1px 2px rgba(37,99,235,.35); }
+  button.primary:hover:not(:disabled) { background: #1d4ed8; }
+  button.danger { background: #dc2626; box-shadow: 0 1px 2px rgba(220,38,38,.35); }
+  button.danger:hover:not(:disabled) { background: #b91c1c; }
+  button.primary:disabled, button.danger:disabled { background: #9ca3af; cursor: default;
+                                                     box-shadow: none; }
+  kbd { margin-left: 4px; padding: 1px 6px; border-radius: 4px; font-size: 11px;
+        background: rgba(255,255,255,.22); border: 1px solid rgba(255,255,255,.45); }
+  #hint { margin: 14px 24px 0; padding: 10px 14px; border-radius: 8px; font-size: 13px;
+          color: #4b5563; background: #e8f0fe; border: 1px solid #c7d7fb; }
+  #hint code { font-family: Consolas, monospace; background: rgba(37,99,235,.08);
+               padding: 1px 5px; border-radius: 4px; color: #1e40af; }
+  main { padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 10px; }
+  .empty { padding: 36px 16px; text-align: center; color: #6b7280; font-size: 14px;
+           background: #fff; border: 1px dashed #cbd5e1; border-radius: 10px; }
+  .row { display: grid; grid-template-columns: minmax(200px, 320px) 1fr 64px 84px;
+         align-items: center; gap: 14px; padding: 12px 16px; background: #fff;
+         border: 1px solid #e5e7eb; border-radius: 10px;
+         box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+  .row.running { border-color: #93c5fd; }
+  .row.done { border-color: #86efac; background: #f7fef9; }
+  .row.partial { border-color: #fcd34d; }
+  .row.failed { border-color: #fca5a5; background: #fff7f7; }
+  .row.stopped { border-color: #cbd5e1; }
+  .meta { min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .tid { flex: none; font-family: Consolas, monospace; font-size: 12px; font-weight: 700;
+         color: #1e40af; background: #e8f0fe; border-radius: 5px; padding: 2px 7px; }
+  .name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .barwrap { height: 14px; border-radius: 999px; background: #e5e7eb; overflow: hidden; }
+  .bar { height: 100%; width: 0; border-radius: 999px; transition: width .45s ease;
+         background: #94a3b8; }
+  .bar.running { background: linear-gradient(90deg, #3b82f6, #60a5fa); }
+  .bar.running.shimmer { background-image: linear-gradient(90deg, #3b82f6 0%, #93c5fd 40%, #3b82f6 80%);
+         background-size: 200% 100%; animation: slide 1.2s linear infinite; }
+  .bar.done { background: linear-gradient(90deg, #16a34a, #4ade80); }
+  .bar.partial { background: linear-gradient(90deg, #d97706, #fbbf24); }
+  .bar.failed { background: #ef4444; }
+  .bar.stopped { background: #64748b; }
+  @keyframes slide { from { background-position: 200% 0; } to { background-position: 0 0; } }
+  .num { font-family: Consolas, monospace; font-size: 13px; color: #374151; text-align: right; }
+  .badge { text-align: center; font-size: 12px; font-weight: 600; border-radius: 999px;
+           padding: 4px 0; color: #475569; background: #e2e8f0; }
+  .badge.running { color: #1d4ed8; background: #dbeafe; }
+  .badge.done { color: #15803d; background: #dcfce7; }
+  .badge.partial { color: #b45309; background: #fef3c7; }
+  .badge.failed { color: #b91c1c; background: #fee2e2; }
+  .badge.stopped { color: #475569; background: #e2e8f0; }
+  .detail { grid-column: 1 / -1; margin-top: -2px; font-size: 12px; color: #6b7280; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">洛谷团队作业 · 任务本进度面板 <small id="clock"></small></div>
+  <div class="actions">
+    <label><input type="checkbox" id="auto" checked> 粘贴后自动开始</label>
+    <button class="primary" id="start" onclick="startNow()">▶ 开始运行 <kbd>F8</kbd></button>
+    <button class="danger" id="stop" onclick="stopNow()">⏹ 停止 <kbd>F9</kbd></button>
+  </div>
+</header>
+<div id="hint">把题单链接粘贴到 <code>LocalJudgeAgent\\taskbook.txt</code> 并保存，进度条会自动出现在下方。
+删掉记事本里的链接，对应的进度条也会消失。运行中点 <b>停止</b> 或按 <b>F9</b> 会立即中止当前题目并暂停队列，再点开始可重新运行。</div>
+<main id="rows"></main>
+<script>
+const rowsEl = document.getElementById('rows');
+const autoEl = document.getElementById('auto');
+const startBtn = document.getElementById('start');
+const stopBtn = document.getElementById('stop');
+const clockEl = document.getElementById('clock');
+let board = { rows: [], running: null, auto: true, busy: false, stopping: false };
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+const STATUS_TEXT = {
+  pending: '待运行', expanding: '展开题单', running: '运行中',
+  done: '完成', partial: '部分完成', failed: '失败', stopped: '已停止'
+};
+const STATUS_CSS = {
+  pending: 'pending', expanding: 'running', running: 'running',
+  done: 'done', partial: 'partial', failed: 'failed', stopped: 'stopped'
+};
+
+function render() {
+  clockEl.textContent = board.time || '';
+  if (!document.activeElement || document.activeElement !== autoEl) {
+    autoEl.checked = !!board.auto;
+  }
+  startBtn.disabled = !!board.busy;
+  startBtn.textContent = board.busy ? '运行中…' : '▶ 开始运行';
+  if (!board.busy) {
+    const k = document.createElement('kbd'); k.textContent = 'F8'; startBtn.appendChild(k);
+  }
+  stopBtn.disabled = !board.busy || !!board.stopping;
+  stopBtn.textContent = board.stopping ? '停止中…' : '⏹ 停止';
+  if (board.busy && !board.stopping) {
+    const k = document.createElement('kbd'); k.textContent = 'F9'; stopBtn.appendChild(k);
+  }
+  const rows = board.rows || [];
+  if (!rows.length) {
+    rowsEl.innerHTML = '<div class="empty">任务本里还没有题单链接。把链接贴进 taskbook.txt 并保存，这里就会出现进度条。</div>';
+    return;
+  }
+  rowsEl.innerHTML = rows.map(r => {
+    const total = r.total || 0;
+    const done = Math.min(r.done || 0, total || 1e9);
+    let pct = total ? Math.round(done / total * 100) : (r.status === 'expanding' ? 10 : 0);
+    if (r.status === 'running' || r.status === 'expanding') {
+      pct = Math.max(pct, 4);
+    }
+    if (r.status === 'done') pct = 100;
+    const css = STATUS_CSS[r.status] || 'pending';
+    const label = STATUS_TEXT[r.status] || '待运行';
+    const cnt = total ? done + '/' + total : (r.status === 'expanding' ? '…' : '0');
+    const name = r.name || ('题单编号 ' + r.tid);
+    const detail = r.detail ? '<div class="detail">' + esc(r.detail) + '</div>' : '';
+    const shimmer = (r.status === 'running' || r.status === 'expanding') ? ' shimmer' : '';
+    return '<div class="row ' + css + '">' +
+      '<div class="meta"><span class="tid">' + esc(r.tid) + '</span>' +
+      '<span class="name" title="' + esc(name) + '">' + esc(name) + '</span></div>' +
+      '<div class="barwrap"><div class="bar ' + css + shimmer + '" style="width:' + pct + '%"></div></div>' +
+      '<div class="num">' + cnt + '</div>' +
+      '<div class="badge ' + css + '">' + label + '</div>' + detail + '</div>';
+  }).join('');
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/board', { cache: 'no-store' });
+    board = await res.json();
+    render();
+  } catch (e) { /* server down; keep last view */ }
+}
+
+async function startNow() {
+  try {
+    await fetch('/api/start', { method: 'POST' });
+    refresh();
+  } catch (e) {}
+}
+
+async function stopNow() {
+  try {
+    await fetch('/api/stop', { method: 'POST' });
+    refresh();
+  } catch (e) {}
+}
+
+autoEl.addEventListener('change', async () => {
+  try {
+    await fetch('/api/auto', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on: autoEl.checked })
+    });
+    refresh();
+  } catch (e) {}
+});
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'F8') { e.preventDefault(); startNow(); }
+  if (e.key === 'F9') { e.preventDefault(); stopNow(); }
+  if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); startNow(); }
+});
+
+refresh();
+setInterval(refresh, 700);
+</script>
+</body>
+</html>
+"""
+
+
+def _read_config():
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_config(data):
+    tmp = CONFIG_FILE.with_name(".config.json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, CONFIG_FILE)
+
+
+def _mask_key(key):
+    key = str(key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 12:
+        return "•" * len(key)
+    return key[:6] + "…" + key[-4:]
+
+
+def _public_config():
+    cfg = _read_config()
+    key = str(cfg.get("api_key") or "").strip()
+    return {
+        "ok": True,
+        "has_key": bool(key),
+        "api_key_masked": _mask_key(key),
+        "provider": str(cfg.get("provider") or ""),
+        "api_base": str(cfg.get("api_base") or DEFAULT_API_BASE),
+        "model": str(cfg.get("model") or DEFAULT_MODEL),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # silence default access logs
+        pass
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            self._send(200, PAGE_TEMPLATE, "text/html; charset=utf-8")
+        elif path == "/api/board":
+            BOARD.scan()
+            self._send(200, json.dumps(BOARD.snapshot(), ensure_ascii=False))
+        elif path == "/api/config":
+            self._send(200, json.dumps(_public_config(), ensure_ascii=False))
+        elif path == "/api/links":
+            try:
+                text = BOOK.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                text = ""
+            self._send(200, json.dumps({"ok": True, "text": text}, ensure_ascii=False))
+        else:
+            self._send(404, json.dumps({"error": "not found"}))
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            payload = {}
+        if path == "/api/start":
+            BOARD.scan()
+            started = BOARD.start()
+            self._send(200, json.dumps({"ok": True, "started": bool(started),
+                                        "state": BOARD.snapshot()}, ensure_ascii=False))
+        elif path == "/api/stop":
+            stopped = BOARD.stop()
+            self._send(200, json.dumps({"ok": True, "stopping": bool(stopped),
+                                        "state": BOARD.snapshot()}, ensure_ascii=False))
+        elif path == "/api/auto":
+            with BOARD.lock:
+                BOARD.auto = bool(payload.get("on", True))
+            self._send(200, json.dumps({"ok": True, "auto": BOARD.auto}))
+        elif path == "/api/links":
+            text = payload.get("text")
+            if text is None:
+                self._send(400, json.dumps({"ok": False, "error": "缺少 text"}, ensure_ascii=False))
+                return
+            try:
+                tmp = BOOK.with_name(".taskbook.txt.tmp")
+                tmp.write_text(str(text), encoding="utf-8")
+                os.replace(tmp, BOOK)
+                BOARD.scan()
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, json.dumps({"ok": False, "error": f"保存链接失败: {exc}"},
+                                           ensure_ascii=False))
+                return
+            self._send(200, json.dumps({"ok": True, "state": BOARD.snapshot()},
+                                       ensure_ascii=False))
+        elif path == "/api/config":
+            cfg = _read_config()
+            api_key = str(payload.get("api_key") or "").strip()
+            api_base = str(payload.get("api_base") or "").strip()
+            model = str(payload.get("model") or "").strip()
+            provider = str(payload.get("provider") or "").strip()
+            if api_key:
+                cfg["api_key"] = api_key
+            if provider:
+                cfg["provider"] = provider
+            if api_base:
+                cfg["api_base"] = api_base.rstrip("/")
+            if model:
+                cfg["model"] = model
+            if not str(cfg.get("api_base") or "").strip():
+                cfg["api_base"] = DEFAULT_API_BASE
+            if not str(cfg.get("model") or "").strip():
+                cfg["model"] = DEFAULT_MODEL
+            if not str(cfg.get("api_key") or "").strip():
+                self._send(400, json.dumps({"ok": False, "error": "请先填写 API Key"},
+                                           ensure_ascii=False))
+                return
+            try:
+                _write_config(cfg)
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, json.dumps({"ok": False, "error": f"保存失败: {exc}"},
+                                           ensure_ascii=False))
+                return
+            self._send(200, json.dumps(_public_config(), ensure_ascii=False))
+        else:
+            self._send(404, json.dumps({"error": "not found"}))
+
+
+def find_free_port(preferred=8765, tries=30):
+    for port in range(preferred, preferred + tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def watcher_loop(stop_event, interval=0.6):
+    while not stop_event.is_set():
+        try:
+            BOARD.scan()
+            BOARD.maybe_autostart()
+        except Exception as exc:  # noqa: BLE001
+            print("[watch] 扫描异常:", exc, flush=True)
+        stop_event.wait(interval)
+
+
+def existing_panel():
+    """Return the port of an already-running task panel, if any."""
+    for port in range(8765, 8795):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/board", timeout=0.4) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            if isinstance(data, dict) and "rows" in data and "book" in data:
+                return port
+        except Exception:
+            continue
+    return None
+
+
+def main():
+    old = existing_panel()
+    if old:
+        url = f"http://127.0.0.1:{old}/"
+        print(f"任务本面板已经在运行：{url}（不会重复启动）", flush=True)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+        return
+    port = find_free_port()
+    url = f"http://127.0.0.1:{port}/"
+    stop_event = threading.Event()
+    threading.Thread(target=watcher_loop, args=(stop_event,), daemon=True).start()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print("=" * 64)
+    print("洛谷团队作业 · 任务本进度面板 已启动")
+    print(f"面板地址: {url}")
+    print(f"任务本:   {BOOK}")
+    print("使用: 把题单链接粘贴到 taskbook.txt 保存；面板里按 F8 或点“开始运行”。")
+    print("关闭本窗口或按 Ctrl+C 停止。")
+    print("=" * 64, flush=True)
+    threading.Thread(target=lambda: (time.sleep(0.8), webbrowser.open(url)),
+                     daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        server.server_close()
+        print("\n已停止任务本面板。")
+
+
+if __name__ == "__main__":
+    main()

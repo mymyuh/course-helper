@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>洛谷团队作业助手</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #eef2f8;
+    --card: #ffffff;
+    --border: #e2e8f0;
+    --text: #1e293b;
+    --muted: #64748b;
+    --blue: #2563eb;
+    --blue-dark: #1d4ed8;
+    --red: #dc2626;
+    --red-dark: #b91c1c;
+    --green: #16a34a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+  }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 14px 26px;
+    background: #fff; border-bottom: 1px solid var(--border);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, .04);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .logo {
+    width: 38px; height: 38px; flex: none; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 19px; font-weight: 800; color: #fff;
+    background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+    box-shadow: 0 2px 6px rgba(37, 99, 235, .35);
+  }
+  .brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: .3px; }
+  .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    color: #475569; background: #f1f5f9; border: 1px solid #e2e8f0;
+  }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+  .pill.busy { color: #1d4ed8; background: #dbeafe; border-color: #bfdbfe; }
+  .pill.busy .dot { background: #2563eb; animation: pulse 1.1s ease-in-out infinite; }
+  .pill.done { color: #15803d; background: #dcfce7; border-color: #bbf7d0; }
+  .pill.done .dot { background: #16a34a; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 36px;
+         display: flex; flex-direction: column; gap: 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, .05);
+  }
+  .card-head { display: flex; align-items: baseline; justify-content: space-between;
+               gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .step-title { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 700; }
+  .step-no {
+    width: 22px; height: 22px; border-radius: 50%; flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; color: #1d4ed8; background: #dbeafe;
+  }
+  .hint { font-size: 12px; color: var(--muted); }
+
+  .field { display: flex; align-items: center; gap: 10px; }
+  .field + .field { margin-top: 12px; }
+  .field label { flex: none; width: 84px; font-size: 13px; color: #334155; font-weight: 600; }
+  input[type="text"], input[type="password"], select, textarea {
+    width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; outline: none;
+    padding: 9px 12px; font-size: 13.5px; font-family: inherit; color: var(--text);
+    background: #f8fafc; transition: border-color .15s, box-shadow .15s, background .15s;
+  }
+  input[type="text"]:focus, input[type="password"]:focus, select:focus, textarea:focus {
+    border-color: #3b82f6; background: #fff;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, .15);
+  }
+  select { cursor: pointer; }
+  .grow { flex: 1; min-width: 0; }
+  .field label.sub-label { width: auto; margin-left: 8px; }
+  .field select { flex: 0 0 205px; }
+  .api-note { margin-top: 12px; line-height: 1.6; }
+  input::placeholder, textarea::placeholder { color: #94a3b8; }
+  .key-wrap { position: relative; flex: 1; min-width: 0; }
+  .key-wrap input { padding-right: 48px; }
+  .eye-btn {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    border: 0; background: transparent; cursor: pointer; color: var(--muted);
+    font-size: 12px; padding: 5px 8px; border-radius: 6px;
+  }
+  .eye-btn:hover { background: #e2e8f0; color: #334155; }
+  .status-text { font-size: 12.5px; margin-left: 2px; white-space: nowrap; }
+  .status-text.ok { color: var(--green); }
+  .status-text.err { color: var(--red); }
+  .status-text.info { color: var(--muted); }
+
+  details.advanced { margin-top: 12px; }
+  details.advanced summary {
+    cursor: pointer; font-size: 12.5px; color: #475569; user-select: none;
+    width: fit-content; padding: 3px 0;
+  }
+  details.advanced summary:hover { color: var(--blue); }
+  details.advanced .adv-body { margin-top: 10px; }
+
+  textarea.links {
+    resize: vertical; min-height: 104px; line-height: 1.65;
+    font-family: Consolas, "Microsoft YaHei", monospace; font-size: 13px;
+  }
+
+  button { font-family: inherit; }
+  button.primary, button.danger {
+    border: 0; border-radius: 8px; padding: 9px 18px; cursor: pointer;
+    font-size: 13.5px; font-weight: 600; color: #fff;
+    display: inline-flex; align-items: center; gap: 2px;
+  }
+  button.primary { background: var(--blue); box-shadow: 0 1px 2px rgba(37, 99, 235, .35); }
+  button.primary:hover:not(:disabled) { background: var(--blue-dark); }
+  button.danger { background: var(--red); box-shadow: 0 1px 2px rgba(220, 38, 38, .35); }
+  button.danger:hover:not(:disabled) { background: var(--red-dark); }
+  button.primary:disabled, button.danger:disabled { background: #9ca3af; cursor: default; box-shadow: none; }
+  button.small { padding: 7px 15px; font-size: 13px; }
+  kbd {
+    margin-left: 5px; padding: 1px 5px; border-radius: 4px; font-size: 10.5px;
+    font-family: Consolas, monospace;
+    background: rgba(255, 255, 255, .22); border: 1px solid rgba(255, 255, 255, .45);
+  }
+
+  .progress-head { display: flex; align-items: center; justify-content: space-between;
+                   gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+  .progress-left { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .summary { font-size: 12.5px; color: var(--muted); }
+  .actions { display: flex; align-items: center; gap: 10px; }
+
+  #rows { display: flex; flex-direction: column; gap: 9px; }
+  .empty {
+    padding: 30px 16px; text-align: center; color: #94a3b8; font-size: 13px;
+    border: 1px dashed #cbd5e1; border-radius: 10px; background: #f8fafc;
+  }
+  .row {
+    display: grid; grid-template-columns: minmax(180px, 280px) 1fr 62px 76px;
+    align-items: center; gap: 12px; padding: 11px 14px;
+    background: #fff; border: 1px solid var(--border); border-radius: 10px;
+  }
+  .row.running { border-color: #93c5fd; background: #f8fbff; }
+  .row.expanding { border-color: #93c5fd; }
+  .row.done { border-color: #86efac; background: #f7fef9; }
+  .row.partial { border-color: #fcd34d; background: #fffdf5; }
+  .row.failed { border-color: #fca5a5; background: #fff7f7; }
+  .row.stopped { border-color: #cbd5e1; background: #f8fafc; }
+  .meta { min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .tid {
+    flex: none; font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700;
+    color: #1e40af; background: #e8f0fe; border-radius: 5px; padding: 2px 7px;
+  }
+  .name { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .barwrap { height: 12px; border-radius: 999px; background: #e5e7eb; overflow: hidden; }
+  .bar { height: 100%; width: 0; border-radius: 999px; transition: width .45s ease; background: #94a3b8; }
+  .bar.running { background: linear-gradient(90deg, #3b82f6, #60a5fa); }
+  .bar.shimmer {
+    background-image: linear-gradient(90deg, #3b82f6 0%, #93c5fd 40%, #3b82f6 80%);
+    background-size: 200% 100%; animation: slide 1.2s linear infinite;
+  }
+  .bar.done { background: linear-gradient(90deg, #16a34a, #4ade80); }
+  .bar.partial { background: linear-gradient(90deg, #d97706, #fbbf24); }
+  .bar.failed { background: #ef4444; }
+  .bar.stopped { background: #64748b; }
+  @keyframes slide { from { background-position: 200% 0; } to { background-position: 0 0; } }
+  .num { font-family: Consolas, monospace; font-size: 12.5px; color: #374151; text-align: right; }
+  .badge {
+    text-align: center; font-size: 11.5px; font-weight: 600; border-radius: 999px;
+    padding: 4px 0; color: #475569; background: #e2e8f0; white-space: nowrap;
+  }
+  .badge.running { color: #1d4ed8; background: #dbeafe; }
+  .badge.done { color: #15803d; background: #dcfce7; }
+  .badge.partial { color: #b45309; background: #fef3c7; }
+  .badge.failed { color: #b91c1c; background: #fee2e2; }
+  .badge.stopped { color: #475569; background: #e2e8f0; }
+  .detail {
+    grid-column: 1 / -1; margin-top: -3px; font-size: 12px; color: #64748b;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  @media (max-width: 760px) {
+    .row { grid-template-columns: minmax(140px, 1fr) 1.2fr 52px 68px; gap: 8px; padding: 9px 10px; }
+    .field { flex-wrap: wrap; }
+    .field label { width: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">洛</div>
+    <div>
+      <h1>洛谷团队作业助手</h1>
+      <p>粘贴题单链接，自动解题 · 编译 · 提交并获取评测结果</p>
+    </div>
+  </div>
+  <div class="pill" id="pill"><span class="dot"></span><span id="pillText">就绪</span></div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="card-head">
+      <div class="step-title"><span class="step-no">1</span>API 配置</div>
+      <div class="hint">密钥只保存在本机，不会上传到其他地方</div>
+    </div>
+    <div class="field">
+      <label for="apiKey">API Key</label>
+      <div class="key-wrap">
+        <input type="password" id="apiKey" autocomplete="off" spellcheck="false"
+               placeholder="粘贴你的 API Key">
+        <button type="button" class="eye-btn" id="eyeBtn" title="显示 / 隐藏">显示</button>
+      </div>
+      <button type="button" class="primary small" id="saveApiBtn">保存 API</button>
+      <span class="status-text info" id="apiStatus"></span>
+    </div>
+    <div class="field">
+      <label for="provider">服务商</label>
+      <select id="provider">
+        <option value="dashscope">阿里云百炼（DashScope）</option>
+        <option value="deepseek">DeepSeek 官方</option>
+        <option value="siliconflow">硅基流动 SiliconFlow</option>
+        <option value="custom">自定义接口</option>
+      </select>
+      <label for="model" class="sub-label">模型</label>
+      <input type="text" id="model" class="grow" list="modelList" autocomplete="off"
+             spellcheck="false" placeholder="deepseek-v4.1-flash">
+      <datalist id="modelList"></datalist>
+    </div>
+    <div class="field">
+      <label for="apiBase">接口地址</label>
+      <input type="text" id="apiBase" class="grow" autocomplete="off" spellcheck="false"
+             placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
+    </div>
+    <div class="hint api-note">不同的 API Key 属于不同服务商，接口地址和模型名也不一样。选好「服务商」会自动填好下面的接口地址和模型；通常只需粘贴 API Key，再点「保存 API」。如果使用其他兼容接口，选「自定义接口」并手动填写接口地址和模型名。</div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div class="step-title"><span class="step-no">2</span>题单链接</div>
+      <div class="hint">每行一个题单链接或 7 位题单编号，修改后自动保存</div>
+    </div>
+    <textarea class="links" id="links" spellcheck="false"
+              placeholder="https://www.luogu.com.cn/training/1062908&#10;https://www.luogu.com.cn/training/1062909"></textarea>
+    <div class="field" style="margin-top:10px">
+      <span class="status-text info" id="linksStatus"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="progress-head">
+      <div class="progress-left">
+        <div class="step-title"><span class="step-no">3</span>运行进度</div>
+        <div class="summary" id="summary"></div>
+      </div>
+      <div class="actions">
+        <button class="primary" id="start" onclick="startNow()">▶ 开始运行<kbd>F8</kbd></button>
+        <button class="danger" id="stop" onclick="stopNow()">⏹ 停止<kbd>F9</kbd></button>
+      </div>
+    </div>
+    <div id="rows"></div>
+  </section>
+</main>
+
+<script>
+const rowsEl = document.getElementById('rows');
+const startBtn = document.getElementById('start');
+const stopBtn = document.getElementById('stop');
+const pill = document.getElementById('pill');
+const pillText = document.getElementById('pillText');
+const summaryEl = document.getElementById('summary');
+const apiKeyInput = document.getElementById('apiKey');
+const providerEl = document.getElementById('provider');
+const apiBaseInput = document.getElementById('apiBase');
+const modelInput = document.getElementById('model');
+const modelListEl = document.getElementById('modelList');
+const apiStatus = document.getElementById('apiStatus');
+const linksInput = document.getElementById('links');
+const linksStatus = document.getElementById('linksStatus');
+const saveApiBtn = document.getElementById('saveApiBtn');
+
+let board = { rows: [], running: null, busy: false, stopping: false };
+let apiHasKey = false;
+let apiKeyMasked = '';
+let linksTimer = null;
+let linksDirty = false;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+const STATUS_TEXT = {
+  pending: '待运行', expanding: '展开题单', running: '运行中',
+  done: '完成', partial: '部分完成', failed: '失败', stopped: '已停止'
+};
+const STATUS_CSS = {
+  pending: 'pending', expanding: 'running', running: 'running',
+  done: 'done', partial: 'partial', failed: 'failed', stopped: 'stopped'
+};
+
+const PROVIDERS = {
+  dashscope: {
+    base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: ['deepseek-v4.1-flash', 'deepseek-v3', 'qwen-plus', 'qwen-max']
+  },
+  deepseek: {
+    base: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat', 'deepseek-reasoner']
+  },
+  siliconflow: {
+    base: 'https://api.siliconflow.cn/v1',
+    models: ['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-R1']
+  },
+  custom: { base: '', models: [] }
+};
+
+function inferProvider(base) {
+  const normalized = String(base || '').trim().replace(/\/+$/, '');
+  for (const id of Object.keys(PROVIDERS)) {
+    if (id !== 'custom' && PROVIDERS[id].base === normalized) return id;
+  }
+  return 'custom';
+}
+
+function applyProviderModels(pid) {
+  const p = PROVIDERS[pid] || PROVIDERS.custom;
+  modelListEl.innerHTML = (p.models || []).map(m => '<option value="' + esc(m) + '"></option>').join('');
+}
+
+function setStatus(el, text, cls) {
+  el.textContent = text || '';
+  el.className = 'status-text ' + (cls || 'info');
+}
+
+function refreshButtonLabels() {
+  startBtn.disabled = !!board.busy;
+  startBtn.innerHTML = board.busy ? '运行中…' : '▶ 开始运行<kbd>F8</kbd>';
+  stopBtn.disabled = !board.busy || !!board.stopping;
+  stopBtn.innerHTML = board.stopping ? '停止中…' : '⏹ 停止' + (!board.busy ? '' : '<kbd>F9</kbd>');
+}
+
+function updatePill(rows) {
+  pill.classList.remove('busy', 'done');
+  if (board.stopping) {
+    pill.classList.add('busy'); pillText.textContent = '正在停止…';
+  } else if (board.busy) {
+    pill.classList.add('busy'); pillText.textContent = '运行中';
+  } else if (rows.length && rows.every(r => r.status === 'done')) {
+    pill.classList.add('done'); pillText.textContent = '全部完成';
+  } else if (rows.length && rows.every(r => ['done', 'partial', 'failed', 'stopped'].includes(r.status))) {
+    pillText.textContent = '已结束';
+  } else {
+    pillText.textContent = rows.length ? '就绪' : '等待输入';
+  }
+}
+
+function render() {
+  refreshButtonLabels();
+  const rows = board.rows || [];
+  updatePill(rows);
+  if (!rows.length) {
+    summaryEl.textContent = '';
+    rowsEl.innerHTML = '<div class="empty">还没有题单。请在上方粘贴题单链接，然后点击「开始运行」。</div>';
+    return;
+  }
+  const doneCount = rows.filter(r => r.status === 'done').length;
+  const acSum = rows.reduce((n, r) => n + (r.ac || 0), 0);
+  summaryEl.textContent = `共 ${rows.length} 个题单 · 已完成 ${doneCount} 个 · 已 AC ${acSum} 题`;
+  rowsEl.innerHTML = rows.map(r => {
+    const total = r.total || 0;
+    const done = Math.min(r.done || 0, total || 1e9);
+    let pct = total ? Math.round(done / total * 100) : (r.status === 'expanding' ? 8 : 0);
+    if (r.status === 'running' || r.status === 'expanding') pct = Math.max(pct, 4);
+    if (r.status === 'done') pct = 100;
+    const css = STATUS_CSS[r.status] || 'pending';
+    const label = STATUS_TEXT[r.status] || '待运行';
+    const cnt = total ? done + '/' + total : (r.status === 'expanding' ? '…' : '0');
+    const name = r.name || ('题单编号 ' + r.tid);
+    const shimmer = (r.status === 'running' || r.status === 'expanding') ? ' shimmer' : '';
+    const detail = r.detail ? '<div class="detail" title="' + esc(r.detail) + '">' + esc(r.detail) + '</div>' : '';
+    return '<div class="row ' + css + '">' +
+      '<div class="meta"><span class="tid">' + esc(r.tid) + '</span>' +
+      '<span class="name" title="' + esc(name) + '">' + esc(name) + '</span></div>' +
+      '<div class="barwrap"><div class="bar ' + css + shimmer + '" style="width:' + pct + '%"></div></div>' +
+      '<div class="num">' + cnt + '</div>' +
+      '<div class="badge ' + css + '">' + label + '</div>' + detail + '</div>';
+  }).join('');
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/board', { cache: 'no-store' });
+    board = await res.json();
+    render();
+  } catch (e) { /* server unavailable */ }
+}
+
+async function loadInitial() {
+  try {
+    const cfgRes = await fetch('/api/config', { cache: 'no-store' });
+    const cfg = await cfgRes.json();
+    apiHasKey = !!cfg.has_key;
+    apiKeyMasked = cfg.api_key_masked || '';
+    apiBaseInput.value = cfg.api_base || '';
+    modelInput.value = cfg.model || '';
+    providerEl.value = (cfg.provider && PROVIDERS[cfg.provider])
+      ? cfg.provider : inferProvider(apiBaseInput.value);
+    applyProviderModels(providerEl.value);
+    if (apiHasKey) {
+      apiKeyInput.placeholder = '已保存：' + apiKeyMasked + '（留空保持不变，粘贴新 Key 可覆盖）';
+      setStatus(apiStatus, '✓ 已配置', 'ok');
+    } else {
+      apiKeyInput.placeholder = '粘贴你的 API Key';
+      setStatus(apiStatus, '请填写 API Key', 'info');
+    }
+  } catch (e) {}
+  try {
+    const linksRes = await fetch('/api/links', { cache: 'no-store' });
+    const data = await linksRes.json();
+    if (!linksInput.value) linksInput.value = data.text || '';
+    setStatus(linksStatus, linksInput.value.trim() ? '已载入' : '', 'info');
+  } catch (e) {}
+  refresh();
+}
+
+async function saveApi() {
+  const key = apiKeyInput.value.trim();
+  const base = apiBaseInput.value.trim();
+  const model = modelInput.value.trim();
+  if (!key && !apiHasKey) {
+    setStatus(apiStatus, '请先填写 API Key', 'err');
+    apiKeyInput.focus();
+    return false;
+  }
+  if (!base) {
+    setStatus(apiStatus, '请填写接口地址（或选择服务商）', 'err');
+    apiBaseInput.focus();
+    return false;
+  }
+  if (!model) {
+    setStatus(apiStatus, '请填写模型名', 'err');
+    modelInput.focus();
+    return false;
+  }
+  setStatus(apiStatus, '正在保存…', 'info');
+  saveApiBtn.disabled = true;
+  try {
+    const res = await fetch('/api/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: key, provider: providerEl.value, api_base: base, model: model
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      setStatus(apiStatus, data.error || '保存失败', 'err');
+      return false;
+    }
+    apiHasKey = !!data.has_key;
+    apiKeyMasked = data.api_key_masked || '';
+    apiKeyInput.value = '';
+    apiKeyInput.placeholder = '已保存：' + apiKeyMasked + '（留空保持不变，粘贴新 Key 可覆盖）';
+    apiBaseInput.value = data.api_base || base;
+    modelInput.value = data.model || model;
+    setStatus(apiStatus, '✓ 已保存', 'ok');
+    return true;
+  } catch (e) {
+    setStatus(apiStatus, '保存失败，请重试', 'err');
+    return false;
+  } finally {
+    saveApiBtn.disabled = false;
+  }
+}
+
+async function saveLinks(showStatus) {
+  const text = linksInput.value;
+  try {
+    const res = await fetch('/api/links', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      if (showStatus) setStatus(linksStatus, data.error || '保存失败', 'err');
+      return false;
+    }
+    if (data.state) { board = data.state; render(); }
+    setStatus(linksStatus, text.trim() ? '✓ 已保存' : '', text.trim() ? 'ok' : 'info');
+    return true;
+  } catch (e) {
+    if (showStatus) setStatus(linksStatus, '保存失败，请重试', 'err');
+    return false;
+  }
+}
+
+linksInput.addEventListener('input', () => {
+  linksDirty = true;
+  setStatus(linksStatus, '输入中…', 'info');
+  clearTimeout(linksTimer);
+  linksTimer = setTimeout(() => { linksDirty = false; saveLinks(false); }, 550);
+});
+
+async function startNow() {
+  if (board.busy) return;
+  clearTimeout(linksTimer);
+  // 先确保 API 配置有效
+  const key = apiKeyInput.value.trim();
+  if (!apiHasKey && !key) {
+    setStatus(apiStatus, '请先填写 API Key', 'err');
+    apiKeyInput.focus();
+    return;
+  }
+  const ok = await saveApi();
+  if (!ok) return;
+  const saved = await saveLinks(true);
+  if (!saved) return;
+  if (!linksInput.value.trim()) {
+    setStatus(linksStatus, '请先填写至少一个题单链接', 'err');
+    linksInput.focus();
+    return;
+  }
+  try {
+    const res = await fetch('/api/start', { method: 'POST' });
+    const data = await res.json();
+    if (data.state) { board = data.state; render(); }
+    if (!data.started && !board.busy) {
+      setStatus(linksStatus, '没有待运行的题单（已完成或正在运行）', 'info');
+    }
+  } catch (e) {}
+  refresh();
+}
+
+async function stopNow() {
+  if (!board.busy) return;
+  try {
+    const res = await fetch('/api/stop', { method: 'POST' });
+    const data = await res.json();
+    if (data.state) { board = data.state; render(); }
+  } catch (e) {}
+  refresh();
+}
+
+providerEl.addEventListener('change', () => {
+  const pid = providerEl.value;
+  applyProviderModels(pid);
+  if (pid !== 'custom') {
+    apiBaseInput.value = PROVIDERS[pid].base;
+    modelInput.value = PROVIDERS[pid].models[0];
+  }
+  setStatus(apiStatus, '已切换服务商，点「保存 API」生效', 'info');
+});
+apiBaseInput.addEventListener('input', () => {
+  const inferred = inferProvider(apiBaseInput.value);
+  if (providerEl.value !== inferred) {
+    providerEl.value = inferred;
+    applyProviderModels(inferred);
+  }
+});
+
+document.getElementById('eyeBtn').addEventListener('click', () => {
+  const isPwd = apiKeyInput.type === 'password';
+  apiKeyInput.type = isPwd ? 'text' : 'password';
+  document.getElementById('eyeBtn').textContent = isPwd ? '隐藏' : '显示';
+});
+saveApiBtn.addEventListener('click', saveApi);
+apiKeyInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });
+document.getElementById('apiBase').addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });
+document.getElementById('model').addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'F8') { e.preventDefault(); startNow(); }
+  if (e.key === 'F9') { e.preventDefault(); stopNow(); }
+});
+
+loadInitial();
+setInterval(refresh, 700);
+</script>
+</body>
+</html>
