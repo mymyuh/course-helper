@@ -28,7 +28,7 @@ python desktop_app.py
 
 首次使用先在窗口里点击「登录洛谷」，在弹出的浏览器中完成洛谷账号登录（登录态保存在本机
 `%LOCALAPPDATA%\LocalJudgeAgent\luogu-profile`，不会上传）；再填写 API Key 并选择服务商，点击「保存 API」。
-也可以在命令行执行 `python luogu_main.py --login` 完成登录。
+也可以在命令行执行 `python luogu_main.py --login` 完成登录。若本机未安装 Playwright Chromium，软件会自动改用系统自带的 Microsoft Edge / Google Chrome 打开浏览器，无需额外下载。
 
 ## 目录结构
 

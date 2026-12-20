@@ -38,7 +38,8 @@ https://www.luogu.com.cn/training/1062908
 【登录与运行环境】
 - 题单所属团队需已加入对应账号；账号登录态保存在：
   %LOCALAPPDATA%\LocalJudgeAgent\luogu-profile
-- 自动提交依赖本机 Playwright Chromium（%LOCALAPPDATA%\ms-playwright）。
+- 自动提交依赖 Playwright Chromium；若本机没有安装它，软件会自动改用系统自带的
+  Microsoft Edge 或 Google Chrome，无需额外下载浏览器。
 - 本地编译依赖 MinGW g++（会自动探测常见的 CLion / Dev-Cpp / MSYS2 路径）。
 - 若换了电脑或浏览器/编译器路径变化，可能需要重新登录洛谷或安装上述环境。
 

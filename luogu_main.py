@@ -52,13 +52,36 @@ def playwright_api():
 
 
 def open_context(playwright, headless=False):
+    """Launch a persistent browser context.
+
+    Prefer the Playwright-managed Chromium; if it has not been downloaded on this
+    machine (e.g. a user who only unzipped the app without running
+    ``playwright install``), fall back to a locally installed Microsoft Edge or
+    Google Chrome so the login window still opens out of the box.
+    """
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    viewport = {"width": 1400, "height": 900}
+    errors = []
     try:
         return playwright.chromium.launch_persistent_context(
-            str(PROFILE_DIR), headless=headless, viewport={"width": 1400, "height": 900}
+            str(PROFILE_DIR), headless=headless, viewport=viewport
         )
     except Exception as exc:
-        raise MainSiteError(f"Unable to start Chromium: {exc}") from exc
+        errors.append(f"chromium: {exc}")
+    for channel in ("msedge", "chrome"):
+        try:
+            return playwright.chromium.launch_persistent_context(
+                str(PROFILE_DIR), headless=headless, channel=channel, viewport=viewport
+            )
+        except Exception as exc:
+            errors.append(f"{channel}: {exc}")
+    joined = " || ".join(errors)
+    if "Executable doesn't exist" in joined and os.name == "nt":
+        raise MainSiteError(
+            "无法启动浏览器：本机没有可用的 Chromium，且未找到 Microsoft Edge / Google Chrome。"
+            "请安装 Edge 或 Chrome 后重试。"
+        ) from None
+    raise MainSiteError(f"Unable to start browser: {joined[:400]}") from None
 
 
 def current_user(page):
@@ -160,7 +183,14 @@ def get_login_status(headless=True):
 
 
 def check_login(json_output=False):
-    info = get_login_status(headless=True)
+    try:
+        info = get_login_status(headless=True)
+    except MainSiteError as exc:
+        if json_output:
+            print("LUOGU_LOGIN_STATUS:" + json.dumps(
+                {"logged_in": None, "name": "", "error": str(exc)}, ensure_ascii=False
+            ), flush=True)
+        raise
     if json_output:
         print("LUOGU_LOGIN_STATUS:" + json.dumps(info, ensure_ascii=False), flush=True)
     if not info["logged_in"]:

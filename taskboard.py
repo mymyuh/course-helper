@@ -171,7 +171,9 @@ class LoginManager:
                         info = json.loads(line.split(":", 1)[1])
                     except Exception:
                         pass
-            if info.get("logged_in") is None and not message:
+            if info.get("error") and not message:
+                message = f"检测登录状态失败：{str(info.get('error'))[:160]}"
+            elif info.get("logged_in") is None and not message:
                 message = "检测登录状态失败，请点击「刷新状态」重试"
         except Exception as exc:  # noqa: BLE001
             message = f"检测登录状态失败: {exc}"
@@ -249,10 +251,19 @@ class LoginManager:
             except Exception:  # noqa: BLE001
                 pass
         else:
+            detail = ""
+            for line in (out or "").splitlines():
+                line = line.strip()
+                if line.startswith("[Luogu]"):
+                    detail = line[len("[Luogu]"):].strip()
             with self.lock:
                 self.logged_in = False
                 self.checked_at = time.time()
-                self.message = "登录未完成（浏览器窗口被关闭或超时），请重新点击「登录洛谷」"
+                if detail and ("浏览器" in detail or "browser" in detail.lower()
+                               or "Executable" in detail):
+                    self.message = f"无法打开登录浏览器：{detail[:160]}"
+                else:
+                    self.message = "登录未完成（浏览器窗口被关闭或超时），请重新点击「登录洛谷」"
 
 
 LOGIN = LoginManager()
