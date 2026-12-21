@@ -228,6 +228,21 @@
     grid-column: 1 / -1; margin-top: -3px; font-size: 12px; color: #64748b;
     white-space: normal; line-height: 1.55;
   }
+  .detail.captcha {
+    margin-top: 0; padding: 7px 11px; border-radius: 8px; font-weight: 600;
+    font-size: 12.5px; line-height: 1.5;
+  }
+  .detail.captcha.auto { color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe; }
+  .detail.captcha.manual {
+    color: #b45309; background: #fffbeb; border: 1px solid #fbbf24;
+    box-shadow: 0 0 0 3px rgba(251, 191, 36, .18);
+  }
+  .detail.captcha.manual::before {
+    content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px;
+    border-radius: 50%; background: #f59e0b; vertical-align: 1px;
+    animation: pulse 1.1s ease-in-out infinite;
+  }
+  .row.manual-captcha { border-color: #fbbf24; background: #fffdf5; }
   @media (max-width: 760px) {
     .row { grid-template-columns: minmax(140px, 1fr) 1.2fr 52px 68px; gap: 8px; padding: 9px 10px; }
     .field { flex-wrap: wrap; }
@@ -282,7 +297,7 @@
       <span class="status-text info" id="captchaAutoStatus"></span>
     </div>
     <div class="vision-panel" id="visionPanel" hidden>
-      <div class="hint">开启后遇到点选验证码（如“请点击侧向的数字2”“请点击正向的大写A”“与 f 相同颜色的 r”等，字符、提示措辞都不固定，可能是任意字母/数字/符号，且严格区分大小写）时，会用视觉模型先读懂提示（颜色、大小写、3D 朝向及参照字符关系），再自动识别并点击；识别失败、超时会自动回退到上面的人工等待。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3.8-omni-flash</code>（自动关闭思考模式以保证速度），每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
+      <div class="hint">开启后遇到点选验证码（如“请点击侧向的数字2”“请点击正向的大写A”“与 f 相同颜色的 r”等，字符、提示措辞都不固定，可能是任意字母/数字/符号，且严格区分大小写）时，会用视觉模型先读懂提示（颜色、大小写、3D 朝向及参照字符关系），再自动识别并点击；最多自动尝试 5 次，仍未通过会提示“需要手动输入验证码”并在进度条下方醒目标出，等待你在浏览器里完成。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3.8-omni-flash</code>（自动关闭思考模式以保证速度），每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
       <div class="field">
         <label for="visionKey">视觉 API Key</label>
         <div class="key-wrap">
@@ -524,8 +539,12 @@ function render() {
     const cnt = total ? done + '/' + total : (r.status === 'expanding' ? '…' : '0');
     const name = r.name || ((r.kind === 'contest' ? '比赛 ' : '题单编号 ') + (r.source_id || r.tid));
     const shimmer = (r.status === 'running' || r.status === 'expanding') ? ' shimmer' : '';
-    const detail = r.detail ? '<div class="detail" title="' + esc(r.detail) + '">' + esc(r.detail) + '</div>' : '';
-    return '<div class="row ' + css + '">' +
+    const manualCaptcha = (r.detail || '').includes('需要手动输入验证码');
+    let detailCls = 'detail';
+    if (manualCaptcha) detailCls += ' captcha manual';
+    else if ((r.detail || '').startsWith('验证码')) detailCls += ' captcha auto';
+    const detail = r.detail ? '<div class="' + detailCls + '" title="' + esc(r.detail) + '">' + esc(r.detail) + '</div>' : '';
+    return '<div class="row ' + css + (manualCaptcha ? ' manual-captcha' : '') + '">' +
       '<div class="meta"><span class="tid">' + esc(r.source_id || r.tid) + '</span>' +
       '<span class="name" title="' + esc(name) + '">' + esc(name) + '</span></div>' +
       '<div class="barwrap"><div class="bar ' + css + shimmer + '" style="width:' + pct + '%"></div></div>' +

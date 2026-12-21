@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -124,17 +125,57 @@ def find_run_dir(output, problem_id, before):
     return created[-1] if created else None
 
 
+FORWARD_MARKERS = (
+    "CAPTCHA_AI_START", "CAPTCHA_AI_TRY", "CAPTCHA_AI_SOLVED", "CAPTCHA_AI_FAILED",
+    "CAPTCHA_MANUAL_REQUIRED", "LUOGU CAPTCHA REQUIRED",
+    "CAPTCHA_SOLVED", "CAPTCHA_WAIT:", "CAPTCHA_TIMEOUT",
+)
+
+
+def _relay_marker_line(line):
+    """Forward CAPTCHA progress markers to taskboard in real time."""
+    if any(marker in line for marker in FORWARD_MARKERS):
+        try:
+            sys.stdout.write(line if line.endswith("\n") else line + "\n")
+            sys.stdout.flush()
+        except Exception:
+            pass
+
+
 def invoke(batch_dir, order, problem_id, phase, args, interactive=False):
     stdout_path = batch_dir / f"{order:03d}_{problem_id}_{phase}.stdout.log"
     stderr_path = batch_dir / f"{order:03d}_{problem_id}_{phase}.stderr.log"
-    command = [sys.executable, str(ROOT / "agent.py"), *map(str, args)]
-    if interactive:
-        result = subprocess.run(command, cwd=ROOT, text=True, check=False,
-                                creationflags=HIDDEN_CREATIONFLAGS)
-        result.stdout, result.stderr = "", ""
-    else:
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False,
-                                creationflags=HIDDEN_CREATIONFLAGS)
+    command = [sys.executable, "-u", str(ROOT / "agent.py"), *map(str, args)]
+    proc = subprocess.Popen(
+        command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+        creationflags=HIDDEN_CREATIONFLAGS,
+    )
+    out_chunks, err_chunks = [], []
+
+    def pump(stream, chunks, forward):
+        try:
+            for line in iter(stream.readline, ""):
+                chunks.append(line)
+                if forward:
+                    _relay_marker_line(line)
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    threads = [
+        threading.Thread(target=pump, args=(proc.stdout, out_chunks, True), daemon=True),
+        threading.Thread(target=pump, args=(proc.stderr, err_chunks, False), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    returncode = proc.wait()
+    for thread in threads:
+        thread.join(timeout=5)
+    result = subprocess.CompletedProcess(
+        command, returncode, "".join(out_chunks), "".join(err_chunks))
     stdout_path.write_text(result.stdout or "", encoding="utf-8")
     stderr_path.write_text(result.stderr or "", encoding="utf-8")
     with (batch_dir / "batch.log").open("a", encoding="utf-8") as log:

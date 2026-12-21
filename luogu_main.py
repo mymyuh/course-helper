@@ -26,7 +26,7 @@ MAX_CAPTCHA_RESUMES = 5
 DEFAULT_CAPTCHA_WAIT_SEC = 60
 DEFAULT_VISION_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_VISION_MODEL = "qwen3.8-omni-flash"
-AI_CAPTCHA_MAX_ATTEMPTS = 6
+AI_CAPTCHA_MAX_ATTEMPTS = 5
 
 
 class MainSiteError(Exception):
@@ -766,7 +766,7 @@ def auto_solve_captcha(page, debug_dir=None):
     for attempt in range(1, AI_CAPTCHA_MAX_ATTEMPTS + 1):
         if not captcha_visible(page):
             return True
-        print(f"CAPTCHA_AI_TRY:{attempt}", flush=True)
+        print(f"CAPTCHA_AI_TRY:{attempt}/{AI_CAPTCHA_MAX_ATTEMPTS}", flush=True)
         # Wait until the refreshed CAPTCHA has rendered its instruction/image.
         region = None
         deadline = time.monotonic() + 4.0
@@ -851,6 +851,7 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
     if resume_number > MAX_CAPTCHA_RESUMES:
         raise LuoguCaptchaTimeout("LUOGU_CAPTCHA_TOO_MANY")
     if configured_captcha_auto():
+        print("CAPTCHA_AI_START", flush=True)
         print("[Luogu] 自动验证码（实验性）已开启，正在尝试用视觉模型完成验证…", flush=True)
         try:
             if auto_solve_captcha(page, debug_dir=debug_dir):
@@ -859,7 +860,7 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
                 print("[Luogu] 验证码已自动完成，继续提交…", flush=True)
                 return True
             print("CAPTCHA_AI_FAILED", flush=True)
-            print("[Luogu] 自动验证码未成功，改为等待人工输入…", flush=True)
+            print(f"[Luogu] 自动验证码 {AI_CAPTCHA_MAX_ATTEMPTS} 次均未通过，改为手动输入…", flush=True)
         except Exception as exc:
             print("CAPTCHA_AI_FAILED", flush=True)
             print(f"[Luogu] 自动验证码异常：{exc}", flush=True)
@@ -868,8 +869,9 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
     wait_seconds = max(0, int(wait_seconds))
     limit_text = "一直等待直到输完" if wait_seconds == 0 else f"最多等待 {wait_seconds} 秒"
     print("=" * 60, flush=True)
+    print("CAPTCHA_MANUAL_REQUIRED", flush=True)
     print("LUOGU CAPTCHA REQUIRED", flush=True)
-    print(f"[Luogu] 遇到验证码：请在浏览器窗口中完成验证（{limit_text}）", flush=True)
+    print(f"[Luogu] 需要手动输入验证码：请在浏览器窗口中完成验证（{limit_text}）", flush=True)
     print(f"Problem: {problem_id}", flush=True)
     print(f"Attempt: {resume_number}", flush=True)
     print(f"Source SHA256: {digest}", flush=True)

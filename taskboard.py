@@ -693,29 +693,41 @@ class Board:
                                  detail=f"正在做第 {idx}/{total_cur} 题 {pid}")
                     continue
                 captcha_wait = CAPTCHA_WAIT_RE.search(line)
+                if "CAPTCHA_AI_START" in line:
+                    self._update(tid, detail="验证码：正在进行自动识别…")
+                    continue
                 if "CAPTCHA_AI_TRY" in line:
-                    attempt = line.rsplit(":", 1)[-1].strip() if ":" in line else ""
-                    self._update(tid, detail="验证码：正在用视觉模型自动识别…" +
-                                 (f"（第 {attempt} 次）" if attempt.isdigit() else ""))
+                    raw = line.split("CAPTCHA_AI_TRY", 1)[1].lstrip(":").strip()
+                    parts = raw.split("/")
+                    suffix = ""
+                    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                        suffix = f"（第 {parts[0]}/{parts[1]} 次）"
+                    elif raw.isdigit():
+                        suffix = f"（第 {raw} 次）"
+                    self._update(tid, detail=f"验证码：正在进行自动识别{suffix}…")
                     continue
                 if "CAPTCHA_AI_SOLVED" in line:
-                    self._update(tid, detail="验证码已自动完成，继续提交…")
+                    self._update(tid, detail="验证码已自动通过，继续提交…")
                     continue
                 if "CAPTCHA_AI_FAILED" in line:
-                    self._update(tid, detail="自动验证码未成功，改为等待人工输入…")
+                    self._update(tid, detail="自动识别未通过，需要手动输入验证码…")
+                    continue
+                if ("CAPTCHA_MANUAL_REQUIRED" in line
+                        or "LUOGU CAPTCHA REQUIRED" in line):
+                    self._update(tid, detail="需要手动输入验证码：请在浏览器窗口中完成验证…")
                     continue
                 if captcha_wait:
                     value = captcha_wait.group(1)
                     if value == "INF":
-                        text = "验证码：请在浏览器窗口完成验证（一直等待直到输完）"
+                        text = "需要手动输入验证码：请在浏览器窗口中完成验证（一直等待直到输完）"
                     else:
-                        text = f"验证码：请在浏览器窗口完成验证，剩余 {value} 秒"
+                        text = f"需要手动输入验证码：请在浏览器窗口中完成验证，剩余 {value} 秒"
                     self._update(tid, detail=text)
                     continue
                 if "CAPTCHA_SOLVED" in line or "验证码已完成" in line:
-                    self._update(tid, detail="验证码已完成，继续提交…")
+                    self._update(tid, detail="验证码已通过，继续提交…")
                     continue
-                if "CAPTCHA_TIMEOUT" in line:
+                if "CAPTCHA_TIMEOUT" in line and not line.lstrip().startswith("[Result]"):
                     failure_map[idx] = fail_text(idx, "当前题", "CAPTCHA_TIMEOUT", "LUOGU_CAPTCHA_TIMEOUT")
                     refresh_failures()
                     self._update(tid, detail=failure_map[idx])
