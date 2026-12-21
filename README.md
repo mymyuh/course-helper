@@ -65,11 +65,11 @@ API 配置保存在程序目录的 `config.json`（已加入 `.gitignore`，不�
 }
 ```
 
-## 下载可执行版
+## 下载可执行版（v1 最终版）
 
-在仓库的 **Releases** 页面下载：
-- `luogu-team-helper-v1.4-full.zip`：完整版，内置 g++，推荐大多数人使用（压缩包较大）。
-- `luogu-team-helper-v1.4-lite.zip`：轻量版，不含内置 g++，需要本机已有可用的 MinGW g++。
+在仓库的 **Releases** 页面下载（tag `v1`）：
+- `luogu-team-helper-v1-full.zip`：完整版，内置 g++，推荐大多数人使用（压缩包较大）。
+- `luogu-team-helper-v1-lite.zip`：轻量版，不含内置 g++，需要本机已有可用的 MinGW g++。
 
 解压后双击 `洛谷团队作业助手.exe`（保持整个文件夹完整，不要只移动 exe）。
 
