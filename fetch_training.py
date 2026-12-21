@@ -209,6 +209,7 @@ def parse_source_html(html, source_id, kind="training"):
         contest = data.get("contest") or {}
         items = data.get("contestProblems") or data.get("problems") or []
         pids = []
+        accepted = []
         skipped = []
         for item in items:
             if not isinstance(item, dict):
@@ -219,6 +220,10 @@ def parse_source_html(html, source_id, kind="training"):
             if PID_RE.fullmatch(pid):
                 if pid not in pids:
                     pids.append(pid)
+                    is_accepted = bool(problem.get("accepted") if "accepted" in problem
+                                       else item.get("accepted"))
+                    if is_accepted:
+                        accepted.append(pid)
             elif pid:
                 skipped.append(pid)
         header_count = contest.get("problemCount")
@@ -236,11 +241,13 @@ def parse_source_html(html, source_id, kind="training"):
             "problemCount": len(pids),
             "headerCount": header_count,
             "pids": pids,
+            "accepted": accepted,
             "skipped": skipped,
         }
     training = data.get("training") or {}
     problems = training.get("problems") or data.get("problems") or []
     pids = []
+    accepted = []
     skipped = []
     for item in problems:
         if not isinstance(item, dict):
@@ -249,6 +256,8 @@ def parse_source_html(html, source_id, kind="training"):
         if PID_RE.fullmatch(pid):
             if pid not in pids:
                 pids.append(pid)
+                if item.get("accepted"):
+                    accepted.append(pid)
         elif pid:
             skipped.append(pid)
     name = str(training.get("name") or f"training_{source_id}")
@@ -260,6 +269,7 @@ def parse_source_html(html, source_id, kind="training"):
         "problemCount": training.get("problemCount"),
         "headerCount": None,
         "pids": pids,
+        "accepted": accepted,
         "skipped": skipped,
     }
 
@@ -314,6 +324,8 @@ def main():
                         help="只生成清单，不预先抓取每道题面")
     parser.add_argument("--browser", action="store_true",
                         help="用已登录的持久化浏览器读取题单/比赛（团队私有内容用）")
+    parser.add_argument("--emit-accepted", action="store_true",
+                        help="额外输出一行 LUOGU_ACCEPTED:<json>，供任务面板识别账号已通过题目")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -341,6 +353,9 @@ def main():
             print(f"       截止时间: {info['deadline']}")
         if info["skipped"]:
             print(f"       跳过非 P/B/T/U 题号: {', '.join(info['skipped'][:10])}")
+        if args.emit_accepted:
+            print("LUOGU_ACCEPTED:" + json.dumps(info.get("accepted") or [],
+                                                 ensure_ascii=False), flush=True)
         if not args.no_fetch_problems:
             import luogu
             ok = 0

@@ -46,6 +46,7 @@ PROG_RE = re.compile(r"\[(\d+)/(\d+)\]\s+(\S+)")
 CAPTCHA_WAIT_RE = re.compile(r"CAPTCHA_WAIT:(\d+|INF)")
 SUBMIT_RATE_LIMIT_RE = re.compile(r"SUBMIT_RATE_LIMIT:(\d+)")
 SUBMIT_RATE_WAIT_RE = re.compile(r"SUBMIT_RATE_WAIT:(\d+)")
+LUOGU_ACCEPTED_MARKER = "LUOGU_ACCEPTED:"
 RESULT_RE = re.compile(r"^\[Result\]\s+(.+?)\s*$")
 FAIL_WITH_REASON_RE = re.compile(r"^FAIL\s*\((.+)\)$")
 DEFAULT_CAPTCHA_WAIT = 60
@@ -95,6 +96,26 @@ def split_tid(tid):
     if str(tid).startswith("training:"):
         return "training", str(tid).split(":", 1)[1]
     return "training", str(tid)
+
+
+def parse_accepted_marker(output):
+    """Extract problem IDs marked accepted on the logged-in Luogu training/contest page."""
+    accepted = set()
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if not line.startswith(LUOGU_ACCEPTED_MARKER):
+            continue
+        payload = line[len(LUOGU_ACCEPTED_MARKER):].strip()
+        try:
+            values = json.loads(payload)
+        except Exception:
+            continue
+        if isinstance(values, list):
+            for value in values:
+                pid = str(value or "").strip().upper()
+                if pid:
+                    accepted.add(pid)
+    return accepted
 
 
 def normalize_captcha_wait(value, default=DEFAULT_CAPTCHA_WAIT):
@@ -464,7 +485,8 @@ class Board:
             if dirty:
                 self._save_progress()
 
-    def _mark_problem_ac(self, tid, problem_id, record_id=None, time_text=None, save=True):
+    def _mark_problem_ac(self, tid, problem_id, record_id=None, time_text=None, save=True,
+                         source=None):
         pid = str(problem_id or "").strip().upper()
         if not pid:
             return False
@@ -473,8 +495,11 @@ class Board:
             entry = bucket.get(pid)
             changed = False
             if not entry or entry.get("status") != "OJ_AC":
-                bucket[pid] = {"status": "OJ_AC", "time": time_text or now_str(),
-                               "record_id": str(record_id or "")}
+                entry = {"status": "OJ_AC", "time": time_text or now_str(),
+                         "record_id": str(record_id or "")}
+                if source:
+                    entry["source"] = source
+                bucket[pid] = entry
                 changed = True
             else:
                 if record_id and not entry.get("record_id"):
@@ -695,6 +720,7 @@ class Board:
         begin = time.time() - 2
         bench = None
         last_err = "题目列表展开失败"
+        luogu_accepted = set()
         for attempt in range(1, 4):
             if self.stop_requested:
                 return True
@@ -705,7 +731,8 @@ class Board:
                     return True
             fetch_arg = f"contest:{source_id}" if kind == "contest" else source_id
             proc = subprocess.Popen(
-                [PY, "-u", str(ROOT / "fetch_training.py"), fetch_arg, "--browser", "--no-fetch-problems"],
+                [PY, "-u", str(ROOT / "fetch_training.py"), fetch_arg, "--browser",
+                 "--no-fetch-problems", "--emit-accepted"],
                 cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", env=CHILD_ENV,
                 creationflags=HIDDEN_CREATIONFLAGS,
@@ -728,6 +755,7 @@ class Board:
             log(f"expand {tid} attempt {attempt}: rc={rc} bench={bench} "
                 f"stdout={out[:300]!r} stderr={err[:300]!r}")
             if rc == 0 and bench is not None and bench.is_file():
+                luogu_accepted = parse_accepted_marker(out)
                 break
             lines = (err or out or "").strip().splitlines()
             last_err = lines[-1] if lines else f"{label}展开失败"
@@ -751,6 +779,18 @@ class Board:
         prefix = f"{'contest' if kind == 'contest' else 'training'}_{source_id}_"
         if name.startswith(prefix):
             name = name[len(prefix):]
+        # Problems already accepted on the logged-in Luogu account (including ones the
+        # user solved manually on the website) count as completed too.
+        accepted_in_bench = {pid for pid in problem_ids if pid in luogu_accepted}
+        newly_detected = set()
+        if accepted_in_bench:
+            for pid in sorted(accepted_in_bench):
+                if self._mark_problem_ac(tid, pid, source="luogu", save=False):
+                    newly_detected.add(pid)
+            if newly_detected:
+                self._save_progress()
+                log(f"[{tid}] 洛谷账号已通过 {len(accepted_in_bench)} 题"
+                    f"（新识别 {len(newly_detected)} 题）: {', '.join(sorted(accepted_in_bench))}")
         completed_ids = self._completed_ids(tid)
         completed_in_bench = {pid for pid in problem_ids if pid in completed_ids}
         if total == 0:
@@ -758,7 +798,8 @@ class Board:
                          detail=f"{label}里没有题目", finished_at=now_str())
             return False
         if problem_ids and len(completed_in_bench) >= len(problem_ids):
-            detail = f"全部 {total} 题已完成（AC），无需重复作答"
+            extra = f"，含洛谷账号已通过 {len(accepted_in_bench)} 题" if accepted_in_bench else ""
+            detail = f"全部 {total} 题已完成（AC{extra}），无需重复作答"
             ts = now_str()
             self._update(tid, name=name, total=total, done=total, ac=total, failed=0,
                          failures=[], status="done", detail=detail, finished_at=ts)
@@ -775,7 +816,8 @@ class Board:
         if completed_in_bench:
             first_order, first_pid = next(
                 (i, pid) for i, pid in enumerate(problem_ids, 1) if pid not in completed_in_bench)
-            initial_detail = (f"检测到 {len(completed_in_bench)}/{total} 题已完成（AC），"
+            extra = f"，含洛谷账号已通过 {len(accepted_in_bench)} 题" if accepted_in_bench else ""
+            initial_detail = (f"检测到 {len(completed_in_bench)}/{total} 题已完成（AC{extra}），"
                               f"从第 {first_order} 题 {first_pid} 开始继续…")
             log(f"[{tid}] {initial_detail}")
         else:
