@@ -148,6 +148,26 @@
   .login-badge.wait { color: #1d4ed8; background: #dbeafe; border-color: #bfdbfe; }
   .login-badge.wait .dot { background: #2563eb; animation: pulse 1.1s ease-in-out infinite; }
   .login-note { margin-top: 10px; line-height: 1.6; }
+  .switch-wrap {
+    display: inline-flex; align-items: center; gap: 7px; font-size: 13px;
+    color: #334155; cursor: pointer; user-select: none; font-weight: 600;
+  }
+  .field label.switch-wrap {
+    width: auto; flex: 0 0 auto; white-space: nowrap; margin-left: 0;
+  }
+  .switch-wrap input[type="checkbox"] {
+    width: 16px; height: 16px; margin: 0; accent-color: var(--blue); cursor: pointer;
+  }
+  .vision-panel {
+    margin-top: 10px; padding: 12px 14px; border: 1px dashed #93c5fd;
+    border-radius: 10px; background: #f8fbff;
+  }
+  .vision-panel[hidden] { display: none; }
+  .vision-panel .field + .field { margin-top: 10px; }
+  .vision-panel code {
+    font-family: Consolas, monospace; font-size: 12px;
+    background: #e0edff; color: #1e40af; padding: 1px 5px; border-radius: 4px;
+  }
   kbd {
     margin-left: 5px; padding: 1px 5px; border-radius: 4px; font-size: 10.5px;
     font-family: Consolas, monospace;
@@ -253,6 +273,38 @@
       <span class="status-text info" id="captchaStatus"></span>
     </div>
     <div class="hint login-note">遇到验证码时浏览器窗口不会立刻关闭，会按这里选择的时间等待你在窗口里输入验证码，输完自动继续提交；超时会跳过该题并记录原因。</div>
+    <div class="field" style="margin-top:12px">
+      <label for="captchaAuto">自动验证码</label>
+      <label class="switch-wrap" for="captchaAuto">
+        <input type="checkbox" id="captchaAuto">
+        <span>自动验证码（实验性）</span>
+      </label>
+      <span class="status-text info" id="captchaAutoStatus"></span>
+    </div>
+    <div class="vision-panel" id="visionPanel" hidden>
+      <div class="hint">开启后遇到“请点击红色大写 R”“与 f 相同颜色的 r”“与 y 朝向相同的 r”这类点选验证码时，会用视觉模型先读懂提示（颜色、大小写、朝向及参照字符关系），再自动识别并点击；识别失败、超时会自动回退到上面的人工等待。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3-vl-plus</code>，每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
+      <div class="field">
+        <label for="visionKey">视觉 API Key</label>
+        <div class="key-wrap">
+          <input type="password" id="visionKey" autocomplete="off" spellcheck="false"
+                 placeholder="留空则复用上方 API Key">
+          <button type="button" class="eye-btn" id="visionEyeBtn" title="显示 / 隐藏">显示</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="visionBase">视觉接口</label>
+        <input type="text" id="visionBase" class="grow" autocomplete="off" spellcheck="false"
+               placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
+        <label for="visionModel" class="sub-label">模型</label>
+        <input type="text" id="visionModel" style="flex:0 0 175px" autocomplete="off"
+               spellcheck="false" placeholder="qwen3-vl-plus">
+      </div>
+      <div class="field">
+        <label></label>
+        <button type="button" class="ghost small" id="saveVisionBtn">保存视觉 API</button>
+        <span class="status-text info" id="visionStatus"></span>
+      </div>
+    </div>
   </section>
 
   <section class="card">
@@ -341,11 +393,21 @@ const checkLoginBtn = document.getElementById('checkLoginBtn');
 const loginMsg = document.getElementById('loginMsg');
 const captchaWaitEl = document.getElementById('captchaWait');
 const captchaStatus = document.getElementById('captchaStatus');
+const captchaAutoEl = document.getElementById('captchaAuto');
+const captchaAutoStatus = document.getElementById('captchaAutoStatus');
+const visionPanel = document.getElementById('visionPanel');
+const visionKeyInput = document.getElementById('visionKey');
+const visionBaseInput = document.getElementById('visionBase');
+const visionModelInput = document.getElementById('visionModel');
+const visionStatus = document.getElementById('visionStatus');
+const saveVisionBtn = document.getElementById('saveVisionBtn');
 
 let board = { rows: [], running: null, busy: false, stopping: false };
 let loginState = { logged_in: null, name: '', login_running: false, checking: false, message: '' };
 let apiHasKey = false;
 let apiKeyMasked = '';
+let visionHasKey = false;
+let visionKeyMasked = '';
 let linksTimer = null;
 let linksDirty = false;
 
@@ -533,6 +595,22 @@ async function loadInitial() {
     if (cfg.captcha_wait !== undefined && cfg.captcha_wait !== null) {
       captchaWaitEl.value = String(cfg.captcha_wait);
     }
+    visionHasKey = !!cfg.vision_has_key;
+    visionKeyMasked = cfg.vision_api_key_masked || '';
+    visionBaseInput.value = cfg.vision_api_base || '';
+    visionModelInput.value = cfg.vision_model || '';
+    visionKeyInput.placeholder = visionHasKey
+      ? ('已保存：' + visionKeyMasked + '（留空保持不变）')
+      : (apiHasKey ? '留空则复用上方 API Key' : '粘贴视觉 API Key');
+    captchaAutoEl.checked = !!cfg.captcha_auto;
+    if (cfg.captcha_auto) {
+      visionPanel.hidden = false;
+      setStatus(captchaAutoStatus, '✓ 已开启：' + (cfg.vision_model || 'qwen3-vl-plus') +
+        (cfg.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
+    } else {
+      visionPanel.hidden = true;
+      setStatus(captchaAutoStatus, '', 'info');
+    }
     providerEl.value = (cfg.provider && PROVIDERS[cfg.provider])
       ? cfg.provider : inferProvider(apiBaseInput.value);
     applyProviderModels(providerEl.value);
@@ -591,6 +669,9 @@ async function saveApi() {
     apiKeyMasked = data.api_key_masked || '';
     apiKeyInput.value = '';
     apiKeyInput.placeholder = '已保存：' + apiKeyMasked + '（留空保持不变，粘贴新 Key 可覆盖）';
+    if (!visionHasKey && !visionKeyInput.value.trim()) {
+      visionKeyInput.placeholder = '留空则复用上方 API Key';
+    }
     apiBaseInput.value = data.api_base || base;
     modelInput.value = data.model || model;
     setStatus(apiStatus, '✓ 已保存', 'ok');
@@ -691,6 +772,102 @@ async function stopNow() {
   } catch (e) {}
   refresh();
 }
+
+async function postConfig(payload) {
+  const res = await fetch('/api/config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok || !data.ok) throw new Error(data.error || '保存失败，请重试');
+  return data;
+}
+
+function applyVisionConfig(data) {
+  if (!data || !data.ok) return;
+  apiHasKey = !!data.has_key;
+  apiKeyMasked = data.api_key_masked || apiKeyMasked;
+  visionHasKey = !!data.vision_has_key;
+  visionKeyMasked = data.vision_api_key_masked || '';
+  if (data.vision_api_base) visionBaseInput.value = data.vision_api_base;
+  if (data.vision_model) visionModelInput.value = data.vision_model;
+  captchaAutoEl.checked = !!data.captcha_auto;
+  visionKeyInput.value = '';
+  visionKeyInput.placeholder = visionHasKey
+    ? ('已保存：' + visionKeyMasked + '（留空保持不变）')
+    : (apiHasKey ? '留空则复用上方 API Key' : '粘贴视觉 API Key');
+}
+
+captchaAutoEl.addEventListener('change', async () => {
+  const want = captchaAutoEl.checked;
+  if (!want) {
+    setStatus(captchaAutoStatus, '正在关闭…', 'info');
+    try {
+      const data = await postConfig({ captcha_auto: false });
+      applyVisionConfig(data);
+      setStatus(captchaAutoStatus, '已关闭：遇到验证码时仍按等待时间人工输入', 'info');
+    } catch (e) {
+      captchaAutoEl.checked = true;
+      setStatus(captchaAutoStatus, e.message || '关闭失败', 'err');
+    }
+    return;
+  }
+  visionPanel.hidden = false;
+  const typedKey = visionKeyInput.value.trim();
+  const mainReusable = apiHasKey && providerEl.value === 'dashscope';
+  if (!typedKey && !visionHasKey && !mainReusable) {
+    captchaAutoEl.checked = false;
+    setStatus(captchaAutoStatus, '自动验证码需要接入视觉 API：请在下方填写视觉 API Key（默认使用阿里云百炼 qwen3-vl-plus）', 'err');
+    setStatus(visionStatus, '请先填写视觉 API Key 并保存', 'err');
+    visionKeyInput.focus();
+    return;
+  }
+  setStatus(captchaAutoStatus, '正在开启…', 'info');
+  try {
+    const data = await postConfig({
+      captcha_auto: true,
+      vision_api_key: typedKey,
+      vision_api_base: visionBaseInput.value.trim(),
+      vision_model: visionModelInput.value.trim()
+    });
+    applyVisionConfig(data);
+    setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3-vl-plus') +
+      (data.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
+    setStatus(visionStatus, '✓ 视觉 API 已就绪', 'ok');
+  } catch (e) {
+    captchaAutoEl.checked = false;
+    setStatus(captchaAutoStatus, e.message || '开启失败', 'err');
+  }
+});
+
+saveVisionBtn.addEventListener('click', async () => {
+  setStatus(visionStatus, '正在保存…', 'info');
+  try {
+    const data = await postConfig({
+      vision_api_key: visionKeyInput.value.trim(),
+      vision_api_base: visionBaseInput.value.trim(),
+      vision_model: visionModelInput.value.trim()
+    });
+    applyVisionConfig(data);
+    setStatus(visionStatus, '✓ 视觉 API 已保存', 'ok');
+    if (captchaAutoEl.checked) {
+      setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3-vl-plus') +
+        (data.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
+    }
+  } catch (e) {
+    setStatus(visionStatus, e.message || '保存失败', 'err');
+  }
+});
+
+document.getElementById('visionEyeBtn').addEventListener('click', () => {
+  const isPwd = visionKeyInput.type === 'password';
+  visionKeyInput.type = isPwd ? 'text' : 'password';
+  document.getElementById('visionEyeBtn').textContent = isPwd ? '隐藏' : '显示';
+});
+visionKeyInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveVisionBtn.click(); });
+visionBaseInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveVisionBtn.click(); });
+visionModelInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveVisionBtn.click(); });
 
 captchaWaitEl.addEventListener('change', async () => {
   const value = captchaWaitEl.value;

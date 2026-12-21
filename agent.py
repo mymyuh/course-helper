@@ -43,6 +43,10 @@ def _load_local_config():
         "ollama_url": "LOCALJUDGE_OLLAMA_URL",
         "gxx": "LOCALJUDGE_GXX",
         "captcha_wait": "LOCALJUDGE_CAPTCHA_WAIT",
+        "captcha_auto": "LOCALJUDGE_CAPTCHA_AUTO",
+        "vision_api_key": "LOCALJUDGE_VISION_API_KEY",
+        "vision_api_base": "LOCALJUDGE_VISION_API_BASE",
+        "vision_model": "LOCALJUDGE_VISION_MODEL",
     }
     for key, env_name in mapping.items():
         value = data.get(key)

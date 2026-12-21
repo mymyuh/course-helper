@@ -2,6 +2,7 @@
 """Luogu main-site adapter using a real persistent Playwright browser session."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import requests
 
 HOME_URL = "https://www.luogu.com.cn/"
 if os.name == "nt":
@@ -22,6 +24,9 @@ JUDGE_TIMEOUT_SEC = 180
 POLL_INTERVAL_SEC = 1.5
 MAX_CAPTCHA_RESUMES = 5
 DEFAULT_CAPTCHA_WAIT_SEC = 60
+DEFAULT_VISION_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DEFAULT_VISION_MODEL = "qwen3-vl-plus"
+AI_CAPTCHA_MAX_ATTEMPTS = 3
 
 
 class MainSiteError(Exception):
@@ -40,6 +45,14 @@ class LuoguLoginRequired(MainSiteError):
     pass
 
 
+def _read_app_config():
+    try:
+        data = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def configured_captcha_wait(explicit=None):
     """Seconds to wait for manual CAPTCHA completion; 0 means wait forever."""
     if explicit is not None:
@@ -47,12 +60,7 @@ def configured_captcha_wait(explicit=None):
             return max(0, int(explicit))
         except (TypeError, ValueError):
             pass
-    candidates = [os.environ.get("LOCALJUDGE_CAPTCHA_WAIT")]
-    try:
-        config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-        candidates.append(config.get("captcha_wait"))
-    except Exception:
-        pass
+    candidates = [os.environ.get("LOCALJUDGE_CAPTCHA_WAIT"), _read_app_config().get("captcha_wait")]
     for value in candidates:
         if value is None or str(value).strip() == "":
             continue
@@ -61,6 +69,122 @@ def configured_captcha_wait(explicit=None):
         except (TypeError, ValueError):
             continue
     return DEFAULT_CAPTCHA_WAIT_SEC
+
+
+def configured_captcha_auto():
+    """Whether the experimental vision-model CAPTCHA solver is enabled."""
+    raw = os.environ.get("LOCALJUDGE_CAPTCHA_AUTO")
+    if raw is None or str(raw).strip() == "":
+        raw = _read_app_config().get("captcha_auto")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def vision_settings():
+    """Resolve vision API settings; vision key falls back to the main API key."""
+    cfg = _read_app_config()
+
+    def pick(env_name, key, default=""):
+        value = os.environ.get(env_name)
+        if value is None or str(value).strip() == "":
+            value = cfg.get(key)
+        if value is None:
+            return default
+        return str(value).strip()
+
+    main_base = pick("LOCALJUDGE_API_BASE", "api_base", "")
+    api_key = pick("LOCALJUDGE_VISION_API_KEY", "vision_api_key", "") or pick(
+        "LOCALJUDGE_API_KEY", "api_key", "")
+    api_base = pick("LOCALJUDGE_VISION_API_BASE", "vision_api_base", "")
+    if not api_base:
+        api_base = main_base if "dashscope" in main_base.lower() else DEFAULT_VISION_API_BASE
+    model = pick("LOCALJUDGE_VISION_MODEL", "vision_model", "") or DEFAULT_VISION_MODEL
+    return {"api_key": api_key, "api_base": api_base.rstrip("/"), "model": model}
+
+
+def _vision_chat_url(base):
+    base = str(base or "").rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
+def _normalize_vision_coord(value, image_size):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    text = str(value).strip()
+    if text.endswith("%"):
+        number = number / 100.0 * 1000.0
+    elif 0 <= number <= 1 and ("." in text or isinstance(value, float)):
+        number = number * 1000.0
+    elif number > 1000:
+        if image_size:
+            number = number / float(image_size) * 1000.0
+        else:
+            return None
+    return min(1000.0, max(0.0, number))
+
+
+def parse_vision_point(content, image_width, image_height):
+    """Parse model output into a 0-1000 relative point (x, y)."""
+    if isinstance(content, list):
+        content = "".join(str(part.get("text", "")) if isinstance(part, dict) else str(part)
+                          for part in content)
+    text = str(content or "").strip()
+    data = None
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I | re.S).strip()
+    for candidate in (cleaned,):
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                data = parsed
+                break
+        except ValueError:
+            pass
+    if data is None:
+        match = re.search(r"\{.*\}", text, re.S)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+                if isinstance(parsed, dict):
+                    data = parsed
+            except ValueError:
+                data = None
+    if data is None:
+        raise ValueError(f"视觉模型未返回可解析的坐标: {text[:120]}")
+    x = y = None
+    box = data.get("box")
+    if isinstance(box, (list, tuple)) and len(box) == 4:
+        xs = []
+        ys = []
+        for index, value in enumerate(box):
+            size = image_width if index % 2 == 0 else image_height
+            norm = _normalize_vision_coord(value, size)
+            if norm is None:
+                xs, ys = [], []
+                break
+            (xs if index % 2 == 0 else ys).append(norm)
+        if len(xs) == 2 and len(ys) == 2 and max(xs) - min(xs) < 400 and max(ys) - min(ys) < 400:
+            x = sum(xs) / 2.0
+            y = sum(ys) / 2.0
+    if (x is None or y is None) and data.get("x") is not None and data.get("y") is not None:
+        px = _normalize_vision_coord(data.get("x"), image_width)
+        py = _normalize_vision_coord(data.get("y"), image_height)
+        if px is not None and py is not None:
+            x, y = px, py
+    if (x is None or y is None) and isinstance(data.get("point"), (list, tuple)) and len(data["point"]) >= 2:
+        px = _normalize_vision_coord(data["point"][0], image_width)
+        py = _normalize_vision_coord(data["point"][1], image_height)
+        if px is not None and py is not None:
+            x, y = px, py
+    if x is None or y is None:
+        raise ValueError(f"视觉模型返回缺少坐标: {text[:120]}")
+    return {"x": x, "y": y, "raw": data}
 
 
 def require_gui():
@@ -453,8 +577,160 @@ def record_ids(page):
     return ids
 
 
+CAPTCHA_REGION_JS = r"""
+() => {
+  const keywords = ['请完成验证', '安全验证', '请点击', '请选择', '请选出', '请依次点击', '拖动'];
+  const hasBackgroundImage = (el) => {
+    for (const node of [el, ...el.querySelectorAll('*')]) {
+      const style = getComputedStyle(node);
+      const bg = style.backgroundImage || '';
+      if (bg && bg !== 'none' && bg.indexOf('url(') !== -1) return true;
+    }
+    return false;
+  };
+  const candidates = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.closest('script,style,noscript')) continue;
+    const txt = (el.innerText || '').trim();
+    if (!txt || txt.length > 600) continue;
+    if (!keywords.some(k => txt.indexOf(k) !== -1)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 120 || r.height < 80) continue;
+    if (r.width >= window.innerWidth * 0.98 && r.height >= window.innerHeight * 0.98) continue;
+    const s = getComputedStyle(el);
+    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') continue;
+    const media = !!el.querySelector('canvas, img, video') || hasBackgroundImage(el);
+    candidates.push({score: r.width * r.height * (media ? 1 : 1.6), r, txt});
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => a.score - b.score);
+  const best = candidates[0];
+  const pad = 8;
+  const x = Math.max(0, Math.floor(best.r.left - pad));
+  const y = Math.max(0, Math.floor(best.r.top - pad));
+  const x2 = Math.min(window.innerWidth, Math.ceil(best.r.right + pad));
+  const y2 = Math.min(window.innerHeight, Math.ceil(best.r.bottom + pad));
+  const m = best.txt.match(/请(?:依次)?(?:点击|选择|选出)[^\n]{1,30}/);
+  return {x: x, y: y, width: Math.max(1, x2 - x), height: Math.max(1, y2 - y),
+          text: best.txt.slice(0, 300), instruction: m ? m[0] : ''};
+}
+"""
+
+VISION_CAPTCHA_PROMPT = """这是网页上的人机验证弹窗截图。请先阅读图中的中文提示，提示可能是以下任意一种：
+- 直接指定颜色、大小写或字符（例如“请点击红色大写R”）；
+- 指定与图中另一个字符的关系，例如“与 f 相同颜色的 r”、“与 y 朝向相同的 r”；
+- 上述条件的组合（例如“与 f 相同颜色的大写 R”、“与 y 朝向相同的蓝色 r”）。
+请先找到提示中提到的参照字符，确认它的颜色或朝向，再根据整条提示在图中找到唯一符合全部条件的目标字符。
+要求：
+1. 颜色、大小写、字符形状、朝向（倾斜方向）都必须与提示完全匹配；
+2. 返回 0 到 1000 的相对坐标（0,0 是截图左上角，1000,1000 是右下角）；
+3. 如果能确定目标字符的外接框，请一并给出框的左上角和右下角；
+4. 只输出一行 JSON，不要任何解释：{"x": 中心x, "y": 中心y, "box": [x1, y1, x2, y2], "target": "提示要求点击的目标及简要理由"}"""
+
+
+def captcha_region(page):
+    """Locate the visible CAPTCHA dialog; fall back to the whole viewport."""
+    width, height = 1280, 720
+    try:
+        viewport = page.evaluate("() => ({w: window.innerWidth, h: window.innerHeight})") or {}
+        width = int(viewport.get("w") or width)
+        height = int(viewport.get("h") or height)
+    except Exception:
+        pass
+    region = None
+    try:
+        region = page.evaluate(CAPTCHA_REGION_JS)
+    except Exception:
+        region = None
+    if isinstance(region, dict) and region.get("width", 0) >= 80 and region.get("height", 0) >= 80:
+        x = max(0, min(int(region.get("x") or 0), max(0, width - 1)))
+        y = max(0, min(int(region.get("y") or 0), max(0, height - 1)))
+        w = max(1, min(int(region.get("width") or width), width - x))
+        h = max(1, min(int(region.get("height") or height), height - y))
+        return {"x": x, "y": y, "width": w, "height": h,
+                "instruction": str(region.get("instruction") or ""),
+                "text": str(region.get("text") or "")}
+    return {"x": 0, "y": 0, "width": width, "height": height, "instruction": "", "text": ""}
+
+
+def vision_locate_captcha(image_bytes, instruction, settings, image_width, image_height):
+    """Ask an OpenAI-compatible vision model where to click."""
+    if not settings.get("api_key"):
+        raise RuntimeError("未配置视觉 API Key")
+    encoded = base64.b64encode(image_bytes).decode("ascii")
+    prompt = VISION_CAPTCHA_PROMPT
+    if instruction:
+        prompt += f"\n图中的提示文字：{instruction}"
+    payload = {
+        "model": settings.get("model") or DEFAULT_VISION_MODEL,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}},
+            ],
+        }],
+        "temperature": 0,
+        "max_tokens": 300,
+    }
+    response = requests.post(
+        _vision_chat_url(settings.get("api_base")), json=payload, timeout=(10, 60),
+        headers={"Authorization": "Bearer " + settings["api_key"]})
+    if response.status_code != 200:
+        raise RuntimeError(f"视觉 API HTTP {response.status_code}: {response.text[:160]}")
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"视觉 API 返回格式异常: {response.text[:160]}") from exc
+    point = parse_vision_point(content, image_width, image_height)
+    raw = point.get("raw") or {}
+    point["target"] = str(raw.get("target") or "")[:40]
+    return point
+
+
+def auto_solve_captcha(page):
+    """Try up to AI_CAPTCHA_MAX_ATTEMPTS vision-guided clicks on the CAPTCHA."""
+    settings = vision_settings()
+    if not settings.get("api_key"):
+        print("[Luogu] 自动验证码失败：未配置视觉 API Key", flush=True)
+        return False
+    for attempt in range(1, AI_CAPTCHA_MAX_ATTEMPTS + 1):
+        if not captcha_visible(page):
+            return True
+        print(f"CAPTCHA_AI_TRY:{attempt}", flush=True)
+        region = captcha_region(page)
+        clip = {"x": region["x"], "y": region["y"], "width": region["width"], "height": region["height"]}
+        try:
+            shot = page.screenshot(clip=clip, type="png", timeout=15000)
+        except Exception as exc:
+            print(f"[Luogu] 自动验证码截图失败：{exc}", flush=True)
+            return False
+        try:
+            point = vision_locate_captcha(shot, region.get("instruction") or "", settings,
+                                          clip["width"], clip["height"])
+        except Exception as exc:
+            print(f"[Luogu] 视觉模型识别失败：{exc}", flush=True)
+            return False
+        abs_x = clip["x"] + point["x"] / 1000.0 * clip["width"]
+        abs_y = clip["y"] + point["y"] / 1000.0 * clip["height"]
+        target = point.get("target") or "目标"
+        print(f"[Luogu] 视觉模型定位{target}：({abs_x:.0f}, {abs_y:.0f})，第 {attempt} 次点击", flush=True)
+        try:
+            page.mouse.click(abs_x, abs_y)
+        except Exception as exc:
+            print(f"[Luogu] 自动点击失败：{exc}", flush=True)
+            return False
+        page.wait_for_timeout(1600)
+        if not captcha_visible(page):
+            return True
+        page.wait_for_timeout(700)
+        if not captcha_visible(page):
+            return True
+    return False
+
+
 def captcha_visible(page):
-    text = page.get_by_text(re.compile(r"(验证码|安全验证|captcha|challenge)", re.I))
+    text = page.get_by_text(re.compile(r"(验证码|安全验证|请完成验证|captcha|challenge)", re.I))
     frames = page.locator('iframe[src*="captcha"], iframe[src*="challenge"]')
     return visible(text) or frames.count() > 0
 
@@ -468,6 +744,19 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
     """
     if resume_number > MAX_CAPTCHA_RESUMES:
         raise LuoguCaptchaTimeout("LUOGU_CAPTCHA_TOO_MANY")
+    if configured_captcha_auto():
+        print("[Luogu] 自动验证码（实验性）已开启，正在尝试用视觉模型完成验证…", flush=True)
+        try:
+            if auto_solve_captcha(page):
+                print("CAPTCHA_AI_SOLVED", flush=True)
+                print("CAPTCHA_SOLVED", flush=True)
+                print("[Luogu] 验证码已自动完成，继续提交…", flush=True)
+                return True
+            print("CAPTCHA_AI_FAILED", flush=True)
+            print("[Luogu] 自动验证码未成功，改为等待人工输入…", flush=True)
+        except Exception as exc:
+            print("CAPTCHA_AI_FAILED", flush=True)
+            print(f"[Luogu] 自动验证码异常：{exc}", flush=True)
     if wait_seconds is None:
         wait_seconds = configured_captcha_wait()
     wait_seconds = max(0, int(wait_seconds))

@@ -14,6 +14,7 @@
 - **热键**：F8 开始运行，F9 停止（会终止当前题目及子进程）
 - **断点续跑**：已完成题目会记录到 `batch_record.json`，再次开始只跑未完成 / 失败 / 已停止的题目
 - **验证码**：遇到验证码时浏览器保持打开，可在界面选择等待 15/30/45/60/90 秒或一直等待；输完自动继续，超时跳过并记录原因
+- **自动验证码（实验性）**：可选开启「自动验证码（实验性）」，开启时若未配置视觉 API 会展开设置并提示接入；使用视觉模型 `qwen3-vl-plus` 自动识别并点击验证码（支持“点击红色大写 R”“与 f 相同颜色的 r”“与 y 朝向相同的 r”等提示），失败或超时自动回退人工等待；默认关闭，可单独填写视觉 API Key / 接口 / 模型
 - **内置 g++**：完整版自带便携 MinGW-w64 g++，用户无需安装 Dev-C++ / CLion / MSYS2；编译与运行样例不再弹出黑色终端窗口
 - **失败原因**：进度条和日志显示每题中文原因（样例未通过、编译失败、验证码超时、提交失败、OJ WA 等）
 - **打包**：`build_desktop.py` 使用 PyInstaller 打包为单文件夹 exe
@@ -55,15 +56,19 @@ API 配置保存在程序目录的 `config.json`（已加入 `.gitignore`，不�
   "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
   "api_key": "你的 Key",
   "model": "deepseek-v4.1-flash",
-  "captcha_wait": 60
+  "captcha_wait": 60,
+  "captcha_auto": false,
+  "vision_api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "vision_model": "qwen3-vl-plus",
+  "vision_api_key": "可选，留空则复用上方 api_key"
 }
 ```
 
 ## 下载可执行版
 
 在仓库的 **Releases** 页面下载：
-- `luogu-team-helper-v1.3-full.zip`：完整版，内置 g++，推荐大多数人使用（压缩包较大）。
-- `luogu-team-helper-v1.3-lite.zip`：轻量版，不含内置 g++，需要本机已有可用的 MinGW g++。
+- `luogu-team-helper-v1.4-full.zip`：完整版，内置 g++，推荐大多数人使用（压缩包较大）。
+- `luogu-team-helper-v1.4-lite.zip`：轻量版，不含内置 g++，需要本机已有可用的 MinGW g++。
 
 解压后双击 `洛谷团队作业助手.exe`（保持整个文件夹完整，不要只移动 exe）。
 

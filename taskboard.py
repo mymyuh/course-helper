@@ -36,6 +36,8 @@ BATCH_RUNS = ROOT / "batch_runs"
 
 DEFAULT_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
+DEFAULT_VISION_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DEFAULT_VISION_MODEL = "qwen3-vl-plus"
 
 URL_RE = re.compile(r"(training|contest)/(\d+)")
 BARE_ID_RE = re.compile(r"^\s*(\d{6,})\s*$")
@@ -691,6 +693,17 @@ class Board:
                                  detail=f"正在做第 {idx}/{total_cur} 题 {pid}")
                     continue
                 captcha_wait = CAPTCHA_WAIT_RE.search(line)
+                if "CAPTCHA_AI_TRY" in line:
+                    attempt = line.rsplit(":", 1)[-1].strip() if ":" in line else ""
+                    self._update(tid, detail="验证码：正在用视觉模型自动识别…" +
+                                 (f"（第 {attempt} 次）" if attempt.isdigit() else ""))
+                    continue
+                if "CAPTCHA_AI_SOLVED" in line:
+                    self._update(tid, detail="验证码已自动完成，继续提交…")
+                    continue
+                if "CAPTCHA_AI_FAILED" in line:
+                    self._update(tid, detail="自动验证码未成功，改为等待人工输入…")
+                    continue
                 if captcha_wait:
                     value = captcha_wait.group(1)
                     if value == "INF":
@@ -1078,6 +1091,12 @@ def _mask_key(key):
 def _public_config():
     cfg = _read_config()
     key = str(cfg.get("api_key") or "").strip()
+    vision_key = str(cfg.get("vision_api_key") or "").strip()
+    main_base = str(cfg.get("api_base") or DEFAULT_API_BASE)
+    default_vision_base = (main_base if "dashscope" in main_base.lower()
+                           else DEFAULT_VISION_API_BASE)
+    vision_base = str(cfg.get("vision_api_base") or default_vision_base)
+    vision_model = str(cfg.get("vision_model") or DEFAULT_VISION_MODEL)
     return {
         "ok": True,
         "has_key": bool(key),
@@ -1086,6 +1105,13 @@ def _public_config():
         "api_base": str(cfg.get("api_base") or DEFAULT_API_BASE),
         "model": str(cfg.get("model") or DEFAULT_MODEL),
         "captcha_wait": normalize_captcha_wait(cfg.get("captcha_wait", DEFAULT_CAPTCHA_WAIT)),
+        "captcha_auto": bool(cfg.get("captcha_auto")),
+        "vision_has_key": bool(vision_key),
+        "vision_api_key_masked": _mask_key(vision_key),
+        "vision_api_base": vision_base,
+        "vision_model": vision_model,
+        "vision_ready": bool(vision_key or key) and bool(vision_base) and bool(vision_model),
+        "vision_using_main_key": bool((not vision_key) and key),
     }
 
 
@@ -1187,7 +1213,11 @@ class Handler(BaseHTTPRequestHandler):
             api_base = str(payload.get("api_base") or "").strip()
             model = str(payload.get("model") or "").strip()
             provider = str(payload.get("provider") or "").strip()
+            vision_key = str(payload.get("vision_api_key") or "").strip()
+            vision_base = str(payload.get("vision_api_base") or "").strip()
+            vision_model = str(payload.get("vision_model") or "").strip()
             has_api_fields = any(k in payload for k in ("api_key", "api_base", "model", "provider"))
+            has_vision_fields = any(k in payload for k in ("vision_api_key", "vision_api_base", "vision_model"))
             if "captcha_wait" in payload:
                 cfg["captcha_wait"] = normalize_captcha_wait(payload.get("captcha_wait"))
             if api_key:
@@ -1198,6 +1228,35 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["api_base"] = api_base.rstrip("/")
             if model:
                 cfg["model"] = model
+            if vision_key:
+                cfg["vision_api_key"] = vision_key
+            if vision_base:
+                cfg["vision_api_base"] = vision_base.rstrip("/")
+            if vision_model:
+                cfg["vision_model"] = vision_model
+            if has_vision_fields:
+                if not str(cfg.get("vision_api_base") or "").strip():
+                    cfg["vision_api_base"] = DEFAULT_VISION_API_BASE
+                if not str(cfg.get("vision_model") or "").strip():
+                    cfg["vision_model"] = DEFAULT_VISION_MODEL
+            if "captcha_auto" in payload:
+                raw_auto = payload.get("captcha_auto")
+                if isinstance(raw_auto, str):
+                    enabled = raw_auto.strip().lower() in {"1", "true", "yes", "on"}
+                else:
+                    enabled = bool(raw_auto)
+                if enabled:
+                    if not str(cfg.get("vision_api_key") or cfg.get("api_key") or "").strip():
+                        self._send(400, json.dumps({
+                            "ok": False,
+                            "error": "自动验证码需要视觉 API：请填写视觉 API Key（可复用上方 API Key）"
+                        }, ensure_ascii=False))
+                        return
+                    if not str(cfg.get("vision_api_base") or "").strip():
+                        cfg["vision_api_base"] = DEFAULT_VISION_API_BASE
+                    if not str(cfg.get("vision_model") or "").strip():
+                        cfg["vision_model"] = DEFAULT_VISION_MODEL
+                cfg["captcha_auto"] = enabled
             if has_api_fields:
                 if not str(cfg.get("api_base") or "").strip():
                     cfg["api_base"] = DEFAULT_API_BASE
