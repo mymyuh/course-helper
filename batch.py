@@ -496,8 +496,18 @@ def checkpoint(batch_dir, record, started, base_wall):
     atomic_json(batch_dir / "batch_record.json", record)
 
 
+def load_skip_ids(path):
+    """Load problem IDs that were already accepted (AC) in previous runs."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        data = data.get("problems") or data.get("ids") or []
+    if not isinstance(data, list):
+        raise ValueError("skip-ac file must contain a JSON list of problem IDs")
+    return {str(item).strip().upper() for item in data if str(item).strip()}
+
+
 def run_batch(path, benchmark, resume_dir=None, limit=None, real_oj=False,
-              retry_captcha_skipped=False):
+              retry_captcha_skipped=False, skip_ids=None):
     started = time.perf_counter()
     if resume_dir:
         batch_dir = resume_dir.resolve()
@@ -518,6 +528,7 @@ def run_batch(path, benchmark, resume_dir=None, limit=None, real_oj=False,
                   "limit": limit, "problems": [], "wall_time_sec": 0}
     base_wall = float(record.get("wall_time_sec", 0))
     selected = benchmark["problems"][:limit] if limit else benchmark["problems"]
+    skip_set = {str(x).strip().upper() for x in (skip_ids or []) if str(x).strip()}
     checkpoint(batch_dir, record, started, base_wall)
     final = FINAL_REAL if real_oj else FINAL_SAMPLE
     try:
@@ -531,6 +542,28 @@ def run_batch(path, benchmark, resume_dir=None, limit=None, real_oj=False,
         existing = next((x for x in record["problems"] if x["order"] == order), None)
         if existing and existing.get("status") in final:
             print(f"[{order}/{len(selected)}] {item['id']} already completed: {existing['status']}")
+            continue
+        if item["id"].upper() in skip_set:
+            skipped = {
+                "order": order, "problem_id": item["id"], "contest_id": item.get("contest_id"),
+                "status": "OJ_AC", "final_status": "OJ_AC", "skipped": True,
+                "skip_reason": "ALREADY_AC", "run_dir": None,
+                "stdout_paths": [], "stderr_paths": [],
+                "difficulty": "unknown", "rating": item.get("rating"),
+                "first_generation_success": True, "local_repairs": 0,
+                "repair_attempts": 0, "oj_attempts": 0, "oj_repairs": 0,
+                "oj_history": [], "sample_ac": True, "SAMPLE_AC": True,
+                "model_time_sec": 0, "total_time_sec": 0,
+                "failure_reason": None, "last_local_failure": None,
+                "started_at": now_iso(), "finished_at": now_iso(),
+            }
+            if existing:
+                record["problems"][record["problems"].index(existing)] = skipped
+            else:
+                record["problems"].append(skipped)
+            record["current_index"] = order
+            checkpoint(batch_dir, record, started, base_wall)
+            print(f"[{order}/{len(selected)}] {item['id']} already completed: OJ_AC")
             continue
         print(f"[{order}/{len(selected)}] {item['id']}")
         running = existing or {"order": order, "problem_id": item["id"], "status": "RUNNING",
@@ -576,6 +609,8 @@ def main():
     parser.add_argument("--submit-existing-cf", action="store_true")
     parser.add_argument("--check-existing-cf", action="store_true")
     parser.add_argument("--retry-captcha-skipped", action="store_true")
+    parser.add_argument("--skip-ac", type=Path,
+                        help="JSON file listing problem IDs already AC that should be skipped")
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
@@ -606,8 +641,9 @@ def main():
         if args.submit_existing_cf:
             run_existing_cf(path, benchmark, args.limit)
             return 0
+        skip_ids = load_skip_ids(args.skip_ac) if args.skip_ac else set()
         run_batch(path, benchmark, args.resume, args.limit, args.real_oj,
-                  retry_captcha_skipped=args.retry_captcha_skipped)
+                  retry_captcha_skipped=args.retry_captcha_skipped, skip_ids=skip_ids)
         return 0
     except KeyboardInterrupt:
         return 130

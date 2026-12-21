@@ -30,6 +30,7 @@ ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent
 PY = sys.executable
 BOOK = ROOT / "taskbook.txt"
 STATE = ROOT / "taskbook_state.json"
+PROGRESS = ROOT / "problem_progress.json"
 CONFIG_FILE = ROOT / "config.json"
 BENCH_DIR = ROOT / "benchmarks"
 BATCH_RUNS = ROOT / "batch_runs"
@@ -370,6 +371,8 @@ class Board:
         self.stopping = False
         self.auto_paused = False  # set after stop(): no auto-restart until explicit start
         self.state = self._load_state()
+        self.progress = self._load_progress()  # tid -> {problem_id: {status: OJ_AC, ...}}
+        self._hydrate_progress()
 
     # ---------- persistence ----------
     def _load_state(self):
@@ -386,6 +389,109 @@ class Board:
             tmp.replace(STATE)
         except Exception as exc:  # noqa: BLE001
             print("[state] 保存失败:", exc, flush=True)
+
+    def _load_progress(self):
+        try:
+            data = json.loads(PROGRESS.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        tasks = data.get("tasks") if isinstance(data.get("tasks"), dict) else data
+        cleaned = {}
+        for tid, bucket in tasks.items():
+            if not isinstance(bucket, dict):
+                continue
+            entries = {}
+            for pid, info in bucket.items():
+                if isinstance(info, dict):
+                    entries[str(pid).strip().upper()] = dict(info)
+            if entries:
+                cleaned[str(tid)] = entries
+        return cleaned
+
+    def _save_progress(self):
+        with self.lock:
+            try:
+                tmp = PROGRESS.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps({"version": 1, "tasks": self.progress},
+                                          ensure_ascii=False, indent=2) + "\n",
+                               encoding="utf-8")
+                tmp.replace(PROGRESS)
+            except Exception as exc:  # noqa: BLE001
+                print("[progress] 保存失败:", exc, flush=True)
+
+    def _hydrate_progress(self):
+        """Seed completed (AC) problems from historical batch records once."""
+        if not BATCH_RUNS.is_dir():
+            return
+        dirty = False
+        with self.lock:
+            for rec_path in BATCH_RUNS.glob("*/batch_record.json"):
+                try:
+                    rec = json.loads(rec_path.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                match = re.match(r"^(training|contest)_(\d+)(?:_|$)",
+                                 str(rec.get("benchmark") or ""))
+                if not match:
+                    continue
+                tid = (f"contest:{match.group(2)}" if match.group(1) == "contest"
+                       else match.group(2))
+                bucket = self.progress.setdefault(tid, {})
+                for p in rec.get("problems") or []:
+                    if not isinstance(p, dict):
+                        continue
+                    status = p.get("status") or p.get("final_status") or ""
+                    pid = str(p.get("problem_id") or "").strip().upper()
+                    if status != "OJ_AC" or not pid:
+                        continue
+                    history = p.get("oj_history") or []
+                    record_id = ""
+                    if history and isinstance(history[-1], dict):
+                        record_id = str(history[-1].get("record_id") or "")
+                    entry = bucket.get(pid)
+                    if not entry or entry.get("status") != "OJ_AC":
+                        bucket[pid] = {"status": "OJ_AC",
+                                       "time": p.get("finished_at") or rec.get("finished_at") or "",
+                                       "record_id": record_id}
+                        dirty = True
+                    elif record_id and not entry.get("record_id"):
+                        entry["record_id"] = record_id
+                        dirty = True
+                if not bucket:
+                    self.progress.pop(tid, None)
+            if dirty:
+                self._save_progress()
+
+    def _mark_problem_ac(self, tid, problem_id, record_id=None, time_text=None, save=True):
+        pid = str(problem_id or "").strip().upper()
+        if not pid:
+            return False
+        with self.lock:
+            bucket = self.progress.setdefault(tid, {})
+            entry = bucket.get(pid)
+            changed = False
+            if not entry or entry.get("status") != "OJ_AC":
+                bucket[pid] = {"status": "OJ_AC", "time": time_text or now_str(),
+                               "record_id": str(record_id or "")}
+                changed = True
+            else:
+                if record_id and not entry.get("record_id"):
+                    entry["record_id"] = str(record_id)
+                    changed = True
+                if time_text and not entry.get("time"):
+                    entry["time"] = time_text
+                    changed = True
+            if changed and save:
+                self._save_progress()
+            return changed
+
+    def _completed_ids(self, tid):
+        with self.lock:
+            bucket = self.progress.get(tid) or {}
+            return {pid for pid, info in bucket.items()
+                    if isinstance(info, dict) and info.get("status") == "OJ_AC"}
 
     # ---------- taskbook parsing ----------
     def parse_book(self):
@@ -638,25 +744,68 @@ class Board:
                 self._update(tid, status="failed", detail=last_err[:200], finished_at=now_str())
             return False
         data = json.loads(bench.read_text(encoding="utf-8"))
-        total = len(data.get("problems") or [])
+        problem_list = data.get("problems") or []
+        problem_ids = [str(x.get("id") or "").strip().upper() for x in problem_list]
+        total = len(problem_list)
         name = data.get("name") or f"{'contest' if kind == 'contest' else 'training'}_{source_id}"
         prefix = f"{'contest' if kind == 'contest' else 'training'}_{source_id}_"
         if name.startswith(prefix):
             name = name[len(prefix):]
-        self._update(tid, name=name, total=total, done=0, ac=0, failed=0, failures=[],
-                     status="running", detail="正在解题并提交…")
+        completed_ids = self._completed_ids(tid)
+        completed_in_bench = {pid for pid in problem_ids if pid in completed_ids}
         if total == 0:
-            self._update(tid, status="failed", detail=f"{label}里没有题目", finished_at=now_str())
+            self._update(tid, name=name, total=0, status="failed",
+                         detail=f"{label}里没有题目", finished_at=now_str())
             return False
+        if problem_ids and len(completed_in_bench) >= len(problem_ids):
+            detail = f"全部 {total} 题已完成（AC），无需重复作答"
+            ts = now_str()
+            self._update(tid, name=name, total=total, done=total, ac=total, failed=0,
+                         failures=[], status="done", detail=detail, finished_at=ts)
+            with self.lock:
+                if tid in self.rows:
+                    self.state[tid] = {
+                        "status": "DONE", "name": self.rows[tid]["name"],
+                        "total": total, "ac": total, "failed": 0,
+                        "time": ts, "detail": detail,
+                    }
+                    self._save_state()
+            log(f"[{tid}] {detail}")
+            return False
+        if completed_in_bench:
+            first_order, first_pid = next(
+                (i, pid) for i, pid in enumerate(problem_ids, 1) if pid not in completed_in_bench)
+            initial_detail = (f"检测到 {len(completed_in_bench)}/{total} 题已完成（AC），"
+                              f"从第 {first_order} 题 {first_pid} 开始继续…")
+            log(f"[{tid}] {initial_detail}")
+        else:
+            initial_detail = "正在解题并提交…"
+        self._update(tid, name=name, total=total, done=len(completed_in_bench),
+                     ac=len(completed_in_bench), failed=0, failures=[],
+                     status="running", detail=initial_detail)
         if self.stop_requested:
             return True
+
+        skip_file = None
+        if completed_in_bench:
+            try:
+                BATCH_RUNS.mkdir(parents=True, exist_ok=True)
+                skip_file = BATCH_RUNS / f".skip_ac_{source_id}_{os.getpid()}_{int(time.time() * 1000)}.json"
+                skip_file.write_text(json.dumps(sorted(completed_in_bench), ensure_ascii=False),
+                                     encoding="utf-8")
+            except Exception as exc:  # noqa: BLE001
+                log(f"[{tid}] 写入已完成题目列表失败，本次从头运行: {exc}")
+                skip_file = None
 
         # 2) run batch.py, parse its stdout for live progress
         before_dirs = set()
         if BATCH_RUNS.is_dir():
             before_dirs = {p.name for p in BATCH_RUNS.iterdir() if p.is_dir()}
+        command = [PY, "-u", str(ROOT / "batch.py"), str(bench), "--real-oj"]
+        if skip_file is not None:
+            command += ["--skip-ac", str(skip_file)]
         proc = subprocess.Popen(
-            [PY, "-u", str(ROOT / "batch.py"), str(bench), "--real-oj"],
+            command,
             cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1, env=CHILD_ENV,
             creationflags=HIDDEN_CREATIONFLAGS,
@@ -665,6 +814,8 @@ class Board:
         self._track_proc(proc)
         idx = 0
         done = 0
+        ac_live = len(completed_in_bench)
+        skipped_ac = 0
         login_lost = False
         local_reasons = {}
         failure_map = {}
@@ -689,10 +840,15 @@ class Board:
                     pid = m.group(3)
                     if "already completed" in line:
                         done = max(done, idx)
+                        skipped_ac += 1
+                        self._update(tid, total=total_cur, done=min(done, total),
+                                     ac=min(ac_live, total_cur),
+                                     detail=f"已完成 {ac_live}/{total_cur} 题（AC），已跳过第 {idx} 题 {pid}，继续未完成题目…")
                     else:
                         done = max(done, idx - 1)
-                    self._update(tid, done=min(done, total),
-                                 detail=f"正在做第 {idx}/{total_cur} 题 {pid}")
+                        self._update(tid, total=total_cur, done=min(done, total),
+                                     ac=min(ac_live, total_cur),
+                                     detail=f"正在做第 {idx}/{total_cur} 题 {pid}")
                     continue
                 captcha_wait = CAPTCHA_WAIT_RE.search(line)
                 submit_rate_limit = SUBMIT_RATE_LIMIT_RE.search(line)
@@ -797,9 +953,12 @@ class Board:
                         continue
                     done = max(done, idx)
                     if status_token == "OJ_AC":
+                        ac_live += 1
+                        self._mark_problem_ac(tid, pid)
                         failure_map.pop(idx, None)
                         refresh_failures()
-                        self._update(tid, done=min(done, total), detail=f"第 {idx} 题 AC")
+                        self._update(tid, done=min(done, total), ac=min(ac_live, total),
+                                     detail=f"第 {idx} 题 AC")
                         log(f"[{tid}] 第 {idx} 题 AC")
                     else:
                         failure_map[idx] = fail_text(idx, "当前题", status_token, reason_token)
@@ -812,6 +971,11 @@ class Board:
             else:
                 proc.wait()
             self._untrack_proc(proc)
+            if skip_file is not None:
+                try:
+                    skip_file.unlink()
+                except Exception:
+                    pass
         if self.stop_requested:
             return True
         if login_lost:
@@ -837,16 +1001,29 @@ class Board:
                     rec = json.loads(rec_path.read_text(encoding="utf-8"))
                     probs = rec.get("problems") or []
                     finished_total = len(probs) or total
+                    progress_dirty = False
                     for order_idx, p in enumerate(probs, 1):
                         st = p.get("status") or p.get("final_status") or ""
                         pid = p.get("problem_id") or p.get("id") or ""
                         if st == "OJ_AC":
+                            ac += 1
+                            history = p.get("oj_history") or []
+                            record_id = ""
+                            if history and isinstance(history[-1], dict):
+                                record_id = history[-1].get("record_id") or ""
+                            if self._mark_problem_ac(tid, pid, record_id=record_id,
+                                                     time_text=p.get("finished_at"),
+                                                     save=False):
+                                progress_dirty = True
+                        elif p.get("skipped"):
                             ac += 1
                         else:
                             failed += 1
                             cn = describe_failure(st, p.get("failure_reason"),
                                                   p.get("last_local_failure"))
                             failures.append(f"第 {order_idx} 题 {pid}：{cn}")
+                    if progress_dirty:
+                        self._save_progress()
                 except Exception:  # noqa: BLE001
                     pass
         if ac + failed == 0:

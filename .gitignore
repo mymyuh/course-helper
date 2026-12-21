@@ -31,3 +31,4 @@ dist/
 Thumbs.db
 .venv/
 venv/
+problem_progress.json
