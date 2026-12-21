@@ -27,6 +27,7 @@ DEFAULT_CAPTCHA_WAIT_SEC = 60
 DEFAULT_VISION_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_VISION_MODEL = "qwen3.8-omni-flash"
 AI_CAPTCHA_MAX_ATTEMPTS = 5
+MAX_SUBMIT_RESUBMITS = 5
 
 
 class MainSiteError(Exception):
@@ -42,6 +43,11 @@ class LuoguCaptchaTimeout(MainSiteError):
 
 
 class LuoguLoginRequired(MainSiteError):
+    pass
+
+
+class LuoguResubmitRequired(MainSiteError):
+    """Submission was rejected (e.g. captcha verification failed); submit again."""
     pass
 
 
@@ -757,6 +763,18 @@ def capture_captcha_png(page, clip):
     return page.screenshot(clip=clip, type="png", timeout=15000)
 
 
+def captcha_prompt_ready(region):
+    """Whether the CAPTCHA prompt text has finished loading (not a spinner/placeholder)."""
+    text = str((region or {}).get("instruction") or "").strip()
+    if not text:
+        return False
+    if re.search(r"(加载|loading|请稍候|稍等|正在|等待)", text, re.I):
+        return False
+    return bool(re.search(
+        r"(请点击|点击|请选择|选择|请选出|选出|请找出|依次|相同|朝向|颜色|大小写|正向|侧向|倒向|数字|字母)",
+        text))
+
+
 def auto_solve_captcha(page, debug_dir=None):
     """Try up to AI_CAPTCHA_MAX_ATTEMPTS vision-guided clicks on the CAPTCHA."""
     settings = vision_settings()
@@ -764,21 +782,27 @@ def auto_solve_captcha(page, debug_dir=None):
         print("[Luogu] 自动验证码失败：未配置视觉 API Key", flush=True)
         return False
     for attempt in range(1, AI_CAPTCHA_MAX_ATTEMPTS + 1):
+        _handle_submit_popup(page)
         if not captcha_visible(page):
             return True
         print(f"CAPTCHA_AI_TRY:{attempt}/{AI_CAPTCHA_MAX_ATTEMPTS}", flush=True)
-        # Wait until the refreshed CAPTCHA has rendered its instruction/image.
+        # Wait until the refreshed CAPTCHA has rendered its prompt and image.
         region = None
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + 8.0
         while True:
+            _handle_submit_popup(page)
             region = captcha_region(page)
-            if region.get("instruction") or region.get("text"):
+            if captcha_prompt_ready(region):
                 break
             if time.monotonic() >= deadline:
                 break
             page.wait_for_timeout(250)
         page.wait_for_timeout(350)
         region = captcha_region(page) or region
+        if not captcha_prompt_ready(region):
+            print(f"[Luogu] 验证码尚未加载完成，等待刷新后重试（第 {attempt} 次）", flush=True)
+            page.wait_for_timeout(800)
+            continue
         clip = {"x": region["x"], "y": region["y"], "width": region["width"], "height": region["height"]}
         try:
             shot = capture_captcha_png(page, clip)
@@ -797,10 +821,15 @@ def auto_solve_captcha(page, debug_dir=None):
                                           page_text=region.get("instruction") or region.get("text") or "")
         except Exception as exc:
             print(f"[Luogu] 视觉模型识别失败：{exc}", flush=True)
-            return False
+            page.wait_for_timeout(600)
+            continue
+        target = point.get("target") or "目标"
+        if re.search(r"(未加载|加载中|无法识别|没有.*(验证码|字符)|^无$|^无[（(]|未找到|找不到)", target):
+            print(f"[Luogu] 视觉模型未定位到有效目标（{target}），等待刷新后重试（第 {attempt} 次）", flush=True)
+            page.wait_for_timeout(800)
+            continue
         abs_x = clip["x"] + point["x"] / 1000.0 * clip["width"]
         abs_y = clip["y"] + point["y"] / 1000.0 * clip["height"]
-        target = point.get("target") or "目标"
         if debug_dir is not None:
             try:
                 (debug_dir / f"captcha_ai_{attempt}.txt").write_text(
@@ -817,9 +846,10 @@ def auto_solve_captcha(page, debug_dir=None):
         except Exception as exc:
             print(f"[Luogu] 自动点击失败：{exc}", flush=True)
             return False
-        # Wait for the dialog to close (success) or for Yidun to refresh a new challenge.
+        # Wait for the dialog to close (success), a submit-failure popup, or Yidun refresh.
         for _ in range(15):
             page.wait_for_timeout(200)
+            _handle_submit_popup(page)
             if not captcha_visible(page):
                 return True
         try:
@@ -834,10 +864,92 @@ def auto_solve_captcha(page, debug_dir=None):
     return False
 
 
+SUBMIT_POPUP_JS = r"""
+(click) => {
+  const roots = Array.from(document.querySelectorAll(
+    '.swal2-popup, .swal2-container, [role="dialog"], .modal'));
+  const re = /(提交失败|提交过于频繁|提交太频繁|请稍后再试|Failed to verify captcha|unpass error)/i;
+  for (const el of roots) {
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) continue;
+    const text = (el.innerText || '').trim();
+    if (!text || !re.test(text)) continue;
+    if (click) {
+      const btn = el.querySelector('.swal2-confirm, button.swal2-confirm, button');
+      if (btn) {
+        try { btn.click(); } catch (e) {}
+      }
+    }
+    return text.slice(0, 500);
+  }
+  return '';
+}
+"""
+
+
+def detect_submit_popup(page, click=False):
+    """Return the visible submit-result popup text (optionally clicking its confirm button)."""
+    try:
+        text = page.evaluate(SUBMIT_POPUP_JS, bool(click)) or ""
+    except Exception:
+        return ""
+    return " ".join(str(text).split())
+
+
+def dismiss_submit_popup(page):
+    text = detect_submit_popup(page, click=True)
+    if not text:
+        return ""
+    print(f"[Luogu] 检测到提交弹窗，已自动点击确定：{text[:160]}", flush=True)
+    try:
+        page.wait_for_timeout(300)
+    except Exception:
+        pass
+    if detect_submit_popup(page):
+        # Fallback for dialogs that ignore synthetic clicks: use a real pointer click.
+        try:
+            button = page.locator(".swal2-confirm, .swal2-popup button").last
+            if button.is_visible():
+                button.click(timeout=2000)
+                page.wait_for_timeout(300)
+        except Exception:
+            pass
+    return text
+
+
+def is_captcha_failure_popup(text):
+    lower = (text or "").lower()
+    return ("unpass error" in lower or "failed to verify captcha" in lower
+            or "300(" in lower or ("验证码" in (text or "") and "失败" in (text or "")))
+
+
+def _handle_submit_popup(page):
+    """Dismiss a '提交失败' popup. Return True if it was a captcha verification failure."""
+    text = dismiss_submit_popup(page)
+    if not text:
+        return False
+    if is_captcha_failure_popup(text):
+        raise LuoguResubmitRequired(text)
+    raise MainSiteError(f"MAIN_SUBMIT_FAILED: {text[:200]}")
+
+
 def captcha_visible(page):
+    # A submit-failure dialog can contain the word "captcha"; never treat it as a challenge.
+    if detect_submit_popup(page):
+        return False
     text = page.get_by_text(re.compile(r"(验证码|安全验证|请完成验证|captcha|challenge)", re.I))
+    if visible(text):
+        return True
     frames = page.locator('iframe[src*="captcha"], iframe[src*="challenge"]')
-    return visible(text) or frames.count() > 0
+    for index in range(frames.count()):
+        try:
+            if frames.nth(index).is_visible():
+                return True
+        except Exception:
+            return True
+    return False
 
 
 def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds=None,
@@ -861,6 +973,12 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
                 return True
             print("CAPTCHA_AI_FAILED", flush=True)
             print(f"[Luogu] 自动验证码 {AI_CAPTCHA_MAX_ATTEMPTS} 次均未通过，改为手动输入…", flush=True)
+        except LuoguResubmitRequired:
+            print("CAPTCHA_AI_FAILED", flush=True)
+            raise
+        except MainSiteError:
+            print("CAPTCHA_AI_FAILED", flush=True)
+            raise
         except Exception as exc:
             print("CAPTCHA_AI_FAILED", flush=True)
             print(f"[Luogu] 自动验证码异常：{exc}", flush=True)
@@ -880,6 +998,7 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
     deadline = None if wait_seconds == 0 else time.monotonic() + wait_seconds
     last_report = None
     while True:
+        _handle_submit_popup(page)
         try:
             if page.is_closed() or not page.context.pages:
                 print("CAPTCHA_TIMEOUT", flush=True)
@@ -921,6 +1040,7 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
 def wait_for_record(page, previous_ids):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
+        _handle_submit_popup(page)
         if captcha_visible(page):
             print("[Luogu] CAPTCHA requires manual completion.", flush=True)
             raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
@@ -1042,6 +1162,22 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
         try:
             page = context.pages[0] if context.pages else context.new_page()
             captcha_resumes = 0
+            resubmit_rounds = 0
+
+            def handle_resubmit(exc):
+                nonlocal resubmit_rounds, captcha_resumes
+                resubmit_rounds += 1
+                if resubmit_rounds > MAX_SUBMIT_RESUBMITS:
+                    raise MainSiteError(
+                        f"MAIN_SUBMIT_FAILED: 验证码校验连续失败 {resubmit_rounds} 次，已停止重试") from exc
+                print(f"CAPTCHA_RETRY:{resubmit_rounds}", flush=True)
+                print(f"[Luogu] 验证码校验未通过（{str(exc)[:120]}），正在重新提交…", flush=True)
+                captcha_resumes = 0
+                try:
+                    page.wait_for_timeout(1200)
+                except Exception:
+                    pass
+
             while True:
                 page.goto(HOME_URL, wait_until="domcontentloaded", timeout=30000)
                 if not login_detected(page):
@@ -1049,8 +1185,11 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                         if skip_captcha:
                             raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
                         captcha_resumes += 1
-                        wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
-                                               wait_seconds=wait_seconds, debug_dir=debug_dir)
+                        try:
+                            wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
+                                                   wait_seconds=wait_seconds, debug_dir=debug_dir)
+                        except LuoguResubmitRequired as exc:
+                            handle_resubmit(exc)
                         continue
                     if skip_captcha:
                         raise LuoguLoginRequired("LUOGU_LOGIN_REQUIRED")
@@ -1068,8 +1207,11 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                     if skip_captcha:
                         raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
                     captcha_resumes += 1
-                    wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
-                                           wait_seconds=wait_seconds, debug_dir=debug_dir)
+                    try:
+                        wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
+                                               wait_seconds=wait_seconds, debug_dir=debug_dir)
+                    except LuoguResubmitRequired as exc:
+                        handle_resubmit(exc)
                     continue
                 ensure_code_mode(page)
                 if not re.search(rf"/problem/{re.escape(problem_id)}(?:$|[?#])", page.url):
@@ -1088,8 +1230,13 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                     if skip_captcha:
                         raise
                     captcha_resumes += 1
-                    wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
-                                           wait_seconds=wait_seconds, debug_dir=debug_dir)
+                    try:
+                        wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
+                                               wait_seconds=wait_seconds, debug_dir=debug_dir)
+                    except LuoguResubmitRequired as exc:
+                        handle_resubmit(exc)
+                except LuoguResubmitRequired as exc:
+                    handle_resubmit(exc)
             status, raw_status, score, judge_time = wait_for_result(page, record_id)
             return {
                 "provider": "luogu-main", "submitted": True, "record_id": record_id,

@@ -693,6 +693,11 @@ class Board:
                                  detail=f"正在做第 {idx}/{total_cur} 题 {pid}")
                     continue
                 captcha_wait = CAPTCHA_WAIT_RE.search(line)
+                if "CAPTCHA_RETRY" in line:
+                    raw = line.split("CAPTCHA_RETRY", 1)[1].lstrip(":").strip()
+                    suffix = f"（第 {raw} 次）" if raw.isdigit() else ""
+                    self._update(tid, detail=f"验证码校验未通过，正在重新提交{suffix}…")
+                    continue
                 if "CAPTCHA_AI_START" in line:
                     self._update(tid, detail="验证码：正在进行自动识别…")
                     continue

@@ -297,7 +297,7 @@
       <span class="status-text info" id="captchaAutoStatus"></span>
     </div>
     <div class="vision-panel" id="visionPanel" hidden>
-      <div class="hint">开启后遇到点选验证码（如“请点击侧向的数字2”“请点击正向的大写A”“与 f 相同颜色的 r”等，字符、提示措辞都不固定，可能是任意字母/数字/符号，且严格区分大小写）时，会用视觉模型先读懂提示（颜色、大小写、3D 朝向及参照字符关系），再自动识别并点击；最多自动尝试 5 次，仍未通过会提示“需要手动输入验证码”并在进度条下方醒目标出，等待你在浏览器里完成。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3.8-omni-flash</code>（自动关闭思考模式以保证速度），每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
+      <div class="hint">开启后遇到点选验证码（如“请点击侧向的数字2”“请点击正向的大写A”“与 f 相同颜色的 r”等，字符、提示措辞都不固定，可能是任意字母/数字/符号，且严格区分大小写）时，会用视觉模型先读懂提示（颜色、大小写、3D 朝向及参照字符关系），再自动识别并点击；最多自动尝试 5 次，仍未通过会提示“需要手动输入验证码”并在进度条下方醒目标出，等待你在浏览器里完成。若洛谷弹出“提交失败 300(unpass error) - Failed to verify captcha.”，程序会自动点“确定”并重新提交，不会卡住。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3.8-omni-flash</code>（自动关闭思考模式以保证速度），每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
       <div class="field">
         <label for="visionKey">视觉 API Key</label>
         <div class="key-wrap">
