@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""一键打包桌面版：生成 dist/洛谷团队作业助手/ 文件夹。"""
+"""一键打包桌面版：生成 dist/课业助手/ 文件夹。"""
 
 import shutil
 import subprocess
@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-APP_NAME = "洛谷团队作业助手"
+APP_NAME = "课业助手"
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 
@@ -24,6 +24,8 @@ RUNTIME_FILES = [
     "codeforces_main.py",
     "summarize.py",
     "taskboard.py",
+    "chiguan.py",
+    "credentials.py",
     "desktop_ui.html",
     "winutil.py",
     "使用说明.txt",

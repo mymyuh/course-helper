@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>洛谷团队作业助手</title>
+<title>课业助手</title>
 <style>
   :root {
     color-scheme: light;
@@ -27,23 +27,69 @@
     color: var(--text);
     font-size: 14px;
   }
-  header {
-    position: sticky; top: 0; z-index: 10;
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 16px; padding: 14px 26px;
-    background: #fff; border-bottom: 1px solid var(--border);
-    box-shadow: 0 1px 3px rgba(15, 23, 42, .04);
+  .app { display: flex; height: 100vh; overflow: hidden; }
+
+  /* ---------- 侧边栏 ---------- */
+  .sidebar {
+    width: 208px; flex: 0 0 208px; background: #fff;
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 14px 10px 12px;
   }
-  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .side-brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 12px; }
   .logo {
-    width: 38px; height: 38px; flex: none; border-radius: 10px;
+    width: 36px; height: 36px; flex: none; border-radius: 10px;
     display: flex; align-items: center; justify-content: center;
-    font-size: 19px; font-weight: 800; color: #fff;
+    font-size: 18px; font-weight: 800; color: #fff;
     background: linear-gradient(135deg, #3b82f6, #1d4ed8);
     box-shadow: 0 2px 6px rgba(37, 99, 235, .35);
   }
-  .brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: .3px; }
-  .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+  .side-brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: .3px; }
+  .side-brand p { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+  .side-label { font-size: 11px; color: #94a3b8; padding: 8px 8px 4px; letter-spacing: .5px; }
+  .side-item {
+    display: flex; align-items: center; gap: 7px; width: 100%;
+    text-align: left; padding: 9px 8px; border-radius: 9px;
+    border: 1px solid transparent; background: transparent;
+    font-family: inherit; font-size: 12.5px; font-weight: 600; color: #334155;
+    cursor: pointer; line-height: 1.4; white-space: nowrap;
+  }
+  .side-item > span:not(.sdot):not(.tag):not(.nav-busy) {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  }
+  .side-item .sdot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; flex: none; }
+  .side-item:hover:not(.disabled):not(.active) { background: #f1f5f9; }
+  .side-item.active { color: #1d4ed8; background: #dbeafe; border-color: #bfdbfe; }
+  .side-item.active .sdot { background: #2563eb; }
+  .side-item.disabled { color: #94a3b8; cursor: default; }
+  .side-item .tag {
+    margin-left: auto; flex: none; white-space: nowrap;
+    font-size: 10px; font-weight: 500; color: #94a3b8;
+    border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; background: #f8fafc;
+  }
+  .side-item.disabled .sdot { background: transparent; border: 1px solid #cbd5e1; }
+  .nav-busy {
+    margin-left: auto; flex: none; white-space: nowrap;
+    font-size: 10px; font-weight: 600; color: #1d4ed8;
+    background: #dbeafe; border: 1px solid #bfdbfe; border-radius: 999px; padding: 1px 6px;
+  }
+  .nav-busy[hidden] { display: none; }
+  .side-footer {
+    margin-top: auto; border-top: 1px solid var(--border);
+    padding-top: 8px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .side-footer .side-item .sdot { background: #e2e8f0; }
+  .side-footer .side-item.active .sdot { background: #2563eb; }
+
+  /* ---------- 右侧工作区 ---------- */
+  .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  header.topbar {
+    flex: none; display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 14px 26px; background: #fff;
+    border-bottom: 1px solid var(--border); box-shadow: 0 1px 3px rgba(15, 23, 42, .04);
+  }
+  .topbar h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: .3px; }
+  .topbar .subtitle { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
   .pill {
     display: inline-flex; align-items: center; gap: 7px;
     padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
@@ -56,8 +102,12 @@
   .pill.done .dot { background: #16a34a; }
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
 
-  main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 36px;
-         display: flex; flex-direction: column; gap: 16px; }
+  main.view {
+    flex: 1; overflow-y: auto; padding: 20px 24px 36px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  main.view[hidden] { display: none; }
+  main.view > * { width: 100%; max-width: 1040px; margin-left: auto; margin-right: auto; }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     padding: 18px 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, .05);
@@ -88,6 +138,30 @@
   .grow { flex: 1; min-width: 0; }
   .field label.sub-label { width: auto; margin-left: 8px; }
   .field select { flex: 0 0 205px; }
+  .field button { flex: none; white-space: nowrap; }
+  /* 模型行下方的状态行：不占行内宽度，切换模型/保存提示不会挤压输入框 */
+  .model-status-line { margin-top: 6px; min-height: 18px; }
+  .model-status-line .status-text { margin-left: 0; white-space: normal; }
+  /* 模型输入框 + 记忆下拉 */
+  .model-combo { position: relative; display: flex; align-items: center; gap: 6px;
+                 flex: 1 1 220px; min-width: 160px; }
+  .model-combo input { flex: 1 1 220px; min-width: 140px; }
+  .combo-btn { flex: none; white-space: nowrap; border: 1px solid #cbd5e1; background: #f8fafc; color: #475569;
+               border-radius: 8px; width: 34px; height: 37px; padding: 0; font-size: 12px;
+               cursor: pointer; line-height: 1; }
+  .combo-btn:hover { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+  .combo-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 60;
+                background: #fff; border: 1px solid #cbd5e1; border-radius: 10px;
+                box-shadow: 0 10px 28px rgba(15, 23, 42, .14); max-height: 260px;
+                overflow: auto; padding: 4px; }
+  .combo-menu[hidden] { display: none; }
+  .combo-head { padding: 6px 8px 3px; font-size: 11px; color: var(--muted); font-weight: 600; }
+  .combo-item { padding: 7px 9px; border-radius: 7px; font-size: 13px; color: var(--text);
+                cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+                gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .combo-item:hover { background: #eff6ff; color: #1d4ed8; }
+  .combo-item .combo-tag { font-size: 10.5px; color: var(--muted); flex: none; }
+  .combo-empty { padding: 8px 9px; font-size: 12px; color: var(--muted); line-height: 1.5; }
   .api-note { margin-top: 12px; line-height: 1.6; }
   input::placeholder, textarea::placeholder { color: #94a3b8; }
   .key-wrap { position: relative; flex: 1; min-width: 0; }
@@ -158,6 +232,7 @@
   .switch-wrap input[type="checkbox"] {
     width: 16px; height: 16px; margin: 0; accent-color: var(--blue); cursor: pointer;
   }
+  .switch-wrap input[type="checkbox"]:disabled { cursor: default; }
   .vision-panel {
     margin-top: 10px; padding: 12px 14px; border: 1px dashed #93c5fd;
     border-radius: 10px; background: #f8fbff;
@@ -184,6 +259,7 @@
   .empty {
     padding: 30px 16px; text-align: center; color: #94a3b8; font-size: 13px;
     border: 1px dashed #cbd5e1; border-radius: 10px; background: #f8fafc;
+    line-height: 1.7;
   }
   .row {
     display: grid; grid-template-columns: minmax(180px, 280px) 1fr 62px 76px;
@@ -253,147 +329,332 @@
     animation: pulse 1.1s ease-in-out infinite;
   }
   .row.rate-limit { border-color: #fdba74; background: #fffaf5; }
-  @media (max-width: 760px) {
+
+  /* ---------- 关于页 ---------- */
+  .about-list { margin: 0; padding-left: 18px; line-height: 1.9; font-size: 13px; color: #334155; }
+  .about-list li { margin-bottom: 4px; }
+  .about-list a { color: var(--blue); text-decoration: none; }
+  .about-list a:hover { text-decoration: underline; }
+  .about-tag {
+    display: inline-block; font-size: 11px; font-weight: 600; color: #1d4ed8;
+    background: #dbeafe; border: 1px solid #bfdbfe; border-radius: 999px; padding: 2px 9px;
+    margin-left: 6px; vertical-align: 1px;
+  }
+  @media (max-width: 860px) {
+    .sidebar { width: 168px; flex-basis: 168px; }
     .row { grid-template-columns: minmax(140px, 1fr) 1.2fr 52px 68px; gap: 8px; padding: 9px 10px; }
     .field { flex-wrap: wrap; }
     .field label { width: auto; }
   }
+  /* ---------- v2：接口管理 / 池馆进度 ---------- */
+  .cred-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; border:1px solid var(--border); border-radius:10px; margin-bottom:10px; background:#f8fafc; }
+  .cred-row input, .cred-row select { font-family:inherit; font-size:12.5px; padding:6px 8px; border:1px solid #cbd5e1; border-radius:7px; background:#fff; color:var(--text); }
+  .cred-row .cred-name { flex:0 0 150px; }
+  .cred-row .cred-provider { flex:0 0 185px; }
+  .cred-row .cred-base { flex:1 1 240px; min-width:180px; }
+  .cred-row .cred-key { flex:1 1 200px; min-width:180px; }
+  .cred-row .cred-tag { font-size:11px; color:var(--muted); flex:0 0 100%; margin-top:-2px; }
+  .cg-row { border:1px solid var(--border); border-radius:12px; padding:12px 14px; margin-bottom:10px; background:#fff; }
+  .cg-row .cg-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .cg-row .cg-title { font-weight:700; font-size:13.5px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cg-row .cg-badge { font-size:11px; padding:2px 8px; border-radius:99px; background:#e2e8f0; color:#475569; flex:none; }
+  .cg-row.running .cg-badge { background:#dbeafe; color:#1d4ed8; }
+  .cg-row.done .cg-badge { background:#dcfce7; color:#15803d; }
+  .cg-row.partial .cg-badge { background:#fef3c7; color:#b45309; }
+  .cg-row.failed .cg-badge { background:#fee2e2; color:#b91c1c; }
+  .cg-row .cg-topline { display:flex; align-items:baseline; justify-content:space-between; gap:10px; }
+  .cg-row .cg-big { font-size:22px; font-weight:700; color:var(--text); line-height:1.2; }
+  .cg-row .cg-sub { font-size:12px; color:var(--muted); }
+  .cg-bar { height:8px; border-radius:99px; background:#e2e8f0; overflow:hidden; margin:8px 0 10px; }
+  .cg-fill { height:100%; border-radius:99px; background:var(--blue); transition:width .3s ease; }
+  .cg-row.partial .cg-fill { background:#f59e0b; }
+  .cg-row.done .cg-fill { background:var(--green); }
+  .cg-row.failed .cg-fill { background:var(--red); }
+  .cg-loc { font-size:12.5px; color:var(--muted); margin:2px 0; }
+  .cg-now { font-size:14px; font-weight:700; color:#1d4ed8; margin:1px 0 4px; }
+  .cg-now .cg-task { color:var(--text); font-weight:600; }
+  .cg-mini { height:4px; border-radius:99px; background:#e2e8f0; overflow:hidden; margin:6px 0; }
+  .cg-mini-fill { height:100%; border-radius:99px; background:#60a5fa; }
+  .cg-stats { font-size:11.5px; color:var(--muted); margin-top:6px; display:flex; flex-wrap:wrap; gap:4px 12px; }
+  .cg-log { background:#0f172a; color:#e2e8f0; border-radius:8px; padding:10px 12px; font-size:12px; line-height:1.65; max-height:260px; overflow:auto; white-space:pre-wrap; word-break:break-all; margin:8px 0 0; }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">
-    <div class="logo">洛</div>
-    <div>
-      <h1>洛谷团队作业助手</h1>
-      <p>粘贴题单链接，自动解题 · 编译 · 提交并获取评测结果</p>
+<div class="app">
+  <aside class="sidebar">
+    <div class="side-brand">
+      <div class="logo">课</div>
+      <div>
+        <h1>课业助手</h1>
+        <p>v2.0</p>
+      </div>
     </div>
-  </div>
-  <div class="pill" id="pill"><span class="dot"></span><span id="pillText">就绪</span></div>
-</header>
+    <div class="side-label">模块</div>
+    <button type="button" class="side-item active" data-view="luogu" id="nav-luogu">
+      <span class="sdot"></span><span>洛谷团队作业助手</span>
+      <span class="nav-busy" id="luoguNavStatus" hidden>运行中</span>
+    </button>
+    <button type="button" class="side-item" data-view="chiguan" id="nav-chiguan">
+      <span class="sdot"></span><span>池馆听力助手</span>
+    </button>
+    <div class="side-item disabled" title="学习通助手正在规划中">
+      <span class="sdot"></span><span>学习通助手</span><span class="tag">规划中</span>
+    </div>
+    <div class="side-footer">
+      <button type="button" class="side-item" data-view="settings" id="nav-settings">
+        <span class="sdot"></span><span>接口与全局设置</span>
+      </button>
+      <button type="button" class="side-item" data-view="about" id="nav-about">
+        <span class="sdot"></span><span>关于 / 更新</span>
+      </button>
+    </div>
+  </aside>
 
-<main>
-  <section class="card">
-    <div class="card-head">
-      <div class="step-title"><span class="step-no">1</span>洛谷账号</div>
-      <div class="hint">访问团队题单与提交代码需要使用你自己的洛谷账号</div>
-    </div>
-    <div class="login-line">
-      <span class="login-badge wait" id="loginBadge"><span class="dot"></span><span id="loginText">尚未检测</span></span>
-      <button type="button" class="primary small" id="loginBtn">登录洛谷</button>
-      <button type="button" class="ghost" id="checkLoginBtn">刷新状态</button>
-      <span class="status-text info" id="loginMsg"></span>
-    </div>
-    <div class="hint login-note">首次使用（或登录失效）时点「登录洛谷」，会弹出一个浏览器窗口：在里面输入洛谷账号密码或扫码登录，看到页面右上角显示你的用户名后会自动保存，窗口可自行关闭。登录状态只保存在本机，不会上传到任何地方。</div>
-    <div class="field" style="margin-top:12px">
-      <label for="captchaWait">验证码等待</label>
-      <select id="captchaWait" style="flex:0 0 240px">
-        <option value="15">15 秒</option>
-        <option value="30">30 秒</option>
-        <option value="45">45 秒</option>
-        <option value="60" selected>60 秒</option>
-        <option value="90">90 秒</option>
-        <option value="0">一直等到输完（不超时）</option>
-      </select>
-      <span class="status-text info" id="captchaStatus"></span>
-    </div>
-    <div class="hint login-note">遇到验证码时浏览器窗口不会立刻关闭，会按这里选择的时间等待你在窗口里输入验证码，输完自动继续提交；超时会跳过该题并记录原因。</div>
-    <div class="field" style="margin-top:12px">
-      <label for="captchaAuto">自动验证码</label>
-      <label class="switch-wrap" for="captchaAuto">
-        <input type="checkbox" id="captchaAuto">
-        <span>自动验证码（实验性）</span>
-      </label>
-      <span class="status-text info" id="captchaAutoStatus"></span>
-    </div>
-    <div class="vision-panel" id="visionPanel" hidden>
-      <div class="hint">开启后遇到点选验证码（如“请点击侧向的数字2”“请点击正向的大写A”“与 f 相同颜色的 r”等，字符、提示措辞都不固定，可能是任意字母/数字/符号，且严格区分大小写）时，会用视觉模型先读懂提示（颜色、大小写、3D 朝向及参照字符关系），再自动识别并点击；最多自动尝试 5 次，仍未通过会提示“需要手动输入验证码”并在进度条下方醒目标出，等待你在浏览器里完成。若洛谷弹出“提交失败 300(unpass error) - Failed to verify captcha.”，程序会自动点“确定”并重新提交，不会卡住；若弹出“提交失败 提交过于频繁，请过3分钟再尝试”，会自动点“确定”，在进度条下方显示倒计时并等待 3 分钟后自动重新提交。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3.8-omni-flash</code>（自动关闭思考模式以保证速度），每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
-      <div class="field">
-        <label for="visionKey">视觉 API Key</label>
-        <div class="key-wrap">
-          <input type="password" id="visionKey" autocomplete="off" spellcheck="false"
-                 placeholder="留空则复用上方 API Key">
-          <button type="button" class="eye-btn" id="visionEyeBtn" title="显示 / 隐藏">显示</button>
+  <div class="workspace">
+    <header class="topbar">
+      <div>
+        <h1 id="viewTitle">洛谷团队作业助手</h1>
+        <p class="subtitle" id="viewSubtitle">粘贴题单或比赛链接，自动解题、编译、提交并获取评测结果</p>
+      </div>
+      <div class="pill" id="pill"><span class="dot"></span><span id="pillText">就绪</span></div>
+    </header>
+
+    <!-- ================= 洛谷模块（保留 v1 全部功能） ================= -->
+    <main class="view" id="view-luogu">
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title"><span class="step-no">1</span>洛谷账号</div>
+          <div class="hint">访问团队题单与提交代码需要使用你自己的洛谷账号</div>
         </div>
-      </div>
-      <div class="field">
-        <label for="visionBase">视觉接口</label>
-        <input type="text" id="visionBase" class="grow" autocomplete="off" spellcheck="false"
-               placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
-        <label for="visionModel" class="sub-label">模型</label>
-        <input type="text" id="visionModel" style="flex:0 0 175px" autocomplete="off"
-               spellcheck="false" placeholder="qwen3.8-omni-flash">
-      </div>
-      <div class="field">
-        <label></label>
-        <button type="button" class="ghost small" id="saveVisionBtn">保存视觉 API</button>
-        <span class="status-text info" id="visionStatus"></span>
-      </div>
-    </div>
-  </section>
+        <div class="login-line">
+          <span class="login-badge wait" id="loginBadge"><span class="dot"></span><span id="loginText">尚未检测</span></span>
+          <button type="button" class="primary small" id="loginBtn">登录洛谷</button>
+          <button type="button" class="ghost" id="checkLoginBtn">刷新状态</button>
+          <span class="status-text info" id="loginMsg"></span>
+        </div>
+        <div class="hint login-note">首次使用（或登录失效）时点「登录洛谷」，会弹出一个浏览器窗口：在里面输入洛谷账号密码或扫码登录，看到页面右上角显示你的用户名后会自动保存，窗口可自行关闭。登录状态只保存在本机，不会上传到任何地方。</div>
+        <div class="field" style="margin-top:12px">
+          <label for="captchaWait">验证码等待</label>
+          <select id="captchaWait" style="flex:0 0 240px">
+            <option value="15">15 秒</option>
+            <option value="30">30 秒</option>
+            <option value="45">45 秒</option>
+            <option value="60" selected>60 秒</option>
+            <option value="90">90 秒</option>
+            <option value="0">一直等到输完（不超时）</option>
+          </select>
+          <span class="status-text info" id="captchaStatus"></span>
+        </div>
+        <div class="hint login-note">遇到验证码时浏览器窗口不会立刻关闭，会按这里选择的时间等待你在窗口里输入验证码，输完自动继续提交；超时会跳过该题并记录原因。</div>
+        <div class="field" style="margin-top:12px">
+          <label for="captchaAuto">自动验证码</label>
+          <label class="switch-wrap" for="captchaAuto">
+            <input type="checkbox" id="captchaAuto">
+            <span>自动验证码（实验性）</span>
+          </label>
+          <span class="status-text info" id="captchaAutoStatus"></span>
+        </div>
+        <div class="vision-panel" id="visionPanel" hidden>
+          <div class="hint">开启后遇到点选验证码时，会用视觉模型先读懂提示（颜色、大小写、3D 朝向及参照字符关系），再自动识别并点击；最多自动尝试 5 次，仍未通过会提示“需要手动输入验证码”并在进度条下方醒目标出，等待你在浏览器里完成。若洛谷弹出“提交失败 300(unpass error) - Failed to verify captcha.”或“提交过于频繁，请过3分钟再尝试”，程序会自动点“确定”并按要求等待后重新提交，不会卡住。视觉模型与接口都在这里选择；默认阿里云百炼的 <code>qwen3.8-omni-flash</code>。接口和 Key 在左侧「全局设置 → 接口管理」里维护。</div>
+          <div class="field">
+            <label for="visionCred">使用接口</label>
+            <select id="visionCred" style="flex:0 0 240px"></select>
+            <label for="visionModel">视觉模型</label>
+            <div class="model-combo" data-model-slot="luogu_vision">
+              <input type="text" id="visionModel" autocomplete="off" spellcheck="false"
+                     placeholder="qwen3.8-omni-flash">
+              <button type="button" class="combo-btn" title="选择最近使用的模型">▾</button>
+              <div class="combo-menu" hidden></div>
+            </div>
+            <button type="button" class="ghost small" id="saveVisionBtn">保存视觉设置</button>
+          </div>
+          <div class="model-status-line"><span class="status-text info" id="visionStatus"></span></div>
+          <div class="hint" id="visionKeyInfo" style="margin-top:4px"></div>
+        </div>
+      </section>
 
-  <section class="card">
-    <div class="card-head">
-      <div class="step-title"><span class="step-no">2</span>API 配置</div>
-      <div class="hint">密钥只保存在本机，不会上传到其他地方</div>
-    </div>
-    <div class="field">
-      <label for="apiKey">API Key</label>
-      <div class="key-wrap">
-        <input type="password" id="apiKey" autocomplete="off" spellcheck="false"
-               placeholder="粘贴你的 API Key">
-        <button type="button" class="eye-btn" id="eyeBtn" title="显示 / 隐藏">显示</button>
-      </div>
-      <button type="button" class="primary small" id="saveApiBtn">保存 API</button>
-      <span class="status-text info" id="apiStatus"></span>
-    </div>
-    <div class="field">
-      <label for="provider">服务商</label>
-      <select id="provider">
-        <option value="dashscope">阿里云百炼（DashScope）</option>
-        <option value="deepseek">DeepSeek 官方</option>
-        <option value="siliconflow">硅基流动 SiliconFlow</option>
-        <option value="custom">自定义接口</option>
-      </select>
-      <label for="model" class="sub-label">模型</label>
-      <input type="text" id="model" class="grow" list="modelList" autocomplete="off"
-             spellcheck="false" placeholder="deepseek-v4.1-flash">
-      <datalist id="modelList"></datalist>
-    </div>
-    <div class="field">
-      <label for="apiBase">接口地址</label>
-      <input type="text" id="apiBase" class="grow" autocomplete="off" spellcheck="false"
-             placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
-    </div>
-    <div class="hint api-note">不同的 API Key 属于不同服务商，接口地址和模型名也不一样。选好「服务商」会自动填好下面的接口地址和模型；通常只需粘贴 API Key，再点「保存 API」。如果使用其他兼容接口，选「自定义接口」并手动填写接口地址和模型名。</div>
-  </section>
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title"><span class="step-no">2</span>模型设置</div>
+          <div class="hint">接口与 API Key 在左侧「全局设置 → 接口管理」统一维护，这里为洛谷模块选择使用哪条接口和哪个模型</div>
+        </div>
+        <div class="hint" id="globalApiSummary" style="margin-bottom:10px; line-height:1.6;"></div>
+        <div class="field">
+          <label for="luoguTextCred">使用接口</label>
+          <select id="luoguTextCred" style="flex:0 0 240px"></select>
+          <label for="model">文本模型</label>
+          <div class="model-combo" data-model-slot="luogu_text">
+            <input type="text" id="model" autocomplete="off"
+                   spellcheck="false" placeholder="deepseek-v4.1-flash">
+            <button type="button" class="combo-btn" title="选择最近使用的模型">▾</button>
+            <div class="combo-menu" hidden></div>
+          </div>
+          <button type="button" class="ghost small" id="saveModelBtn">保存文本模型</button>
+        </div>
+        <div class="model-status-line"><span class="status-text info" id="modelStatus"></span></div>
+        <div class="hint api-note" style="margin-top:4px">文本模型用于生成题解代码与修复；数据文件（taskbook.txt、problem_progress.json、runs / batch_runs / benchmarks）与 v1 完全兼容，升级后旧记录会继续生效。</div>
+      </section>
 
-  <section class="card">
-    <div class="card-head">
-      <div class="step-title"><span class="step-no">3</span>题单 / 比赛链接</div>
-      <div class="hint">每行一个题单链接、比赛链接或 7 位题单编号，修改后自动保存；重复运行或重新粘贴同一链接时，会自动跳过已经 AC 的题目（题单包括你在洛谷网页上手动做过的题；比赛只跳过本场比赛内已通过的题），从第一道未完成题目继续</div>
-    </div>
-    <textarea class="links" id="links" spellcheck="false"
-              placeholder="https://www.luogu.com.cn/training/1062908&#10;https://www.luogu.com.cn/contest/357697"></textarea>
-    <div class="field" style="margin-top:10px">
-      <span class="status-text info" id="linksStatus"></span>
-    </div>
-  </section>
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title"><span class="step-no">3</span>题单 / 比赛链接</div>
+          <div class="hint">每行一个题单链接、比赛链接或 7 位题单编号，修改后自动保存；重复运行或重新粘贴同一链接时，会自动跳过已经 AC 的题目（题单包括你在洛谷网页上手动做过的题；比赛只跳过本场比赛内已通过的题），从第一道未完成题目继续</div>
+        </div>
+        <textarea class="links" id="links" spellcheck="false"
+                  placeholder="https://www.luogu.com.cn/training/1062908&#10;https://www.luogu.com.cn/contest/357697"></textarea>
+        <div class="field" style="margin-top:10px">
+          <span class="status-text info" id="linksStatus"></span>
+        </div>
+      </section>
 
-  <section class="card">
-    <div class="progress-head">
-      <div class="progress-left">
-        <div class="step-title"><span class="step-no">4</span>运行进度</div>
-        <div class="summary" id="summary"></div>
-      </div>
-      <div class="actions">
-        <button class="primary" id="start" onclick="startNow()">▶ 开始运行<kbd>F8</kbd></button>
-        <button class="danger" id="stop" onclick="stopNow()">⏹ 停止<kbd>F9</kbd></button>
-      </div>
-    </div>
-    <div id="rows"></div>
-  </section>
-</main>
+      <section class="card">
+        <div class="progress-head">
+          <div class="progress-left">
+            <div class="step-title"><span class="step-no">4</span>运行进度</div>
+            <div class="summary" id="summary"></div>
+          </div>
+          <div class="actions">
+            <button class="primary" id="start" onclick="startNow()">▶ 开始运行<kbd>F8</kbd></button>
+            <button class="danger" id="stop" onclick="stopNow()">⏹ 停止<kbd>F9</kbd></button>
+          </div>
+        </div>
+        <div id="rows"></div>
+      </section>
+    </main>
+
+    <!-- ================= 池馆听力模块 ================= -->
+    <main class="view" id="view-chiguan" hidden>
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title"><span class="step-no">1</span>池馆账号</div>
+          <div class="hint">访问 pointhouse.cn 听力作业需要使用你自己的池馆账号，登录态独立保存在本机</div>
+        </div>
+        <div class="login-line">
+          <span class="login-badge wait" id="cgLoginBadge"><span class="dot"></span><span id="cgLoginText">尚未检查</span></span>
+          <button type="button" class="primary small" id="cgLoginBtn">登录池馆</button>
+          <button type="button" class="ghost" id="cgCheckLoginBtn">刷新状态</button>
+          <span class="status-text info" id="cgLoginMsg"></span>
+        </div>
+        <div class="hint login-note">首次使用点「登录池馆」，会弹出一个独立浏览器窗口（不影响你平时用的浏览器）：在里面登录池馆后会自动保存登录态并关闭窗口。之后做题也会复用这个窗口配置，遇到验证码或登录失效时直接在窗口里处理即可。</div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title"><span class="step-no">2</span>听力作业链接</div>
+          <div class="hint">每行一条，修改后自动保存到独立的 taskbook_chiguan.txt，与洛谷题单互不干扰</div>
+        </div>
+        <textarea class="links" id="cgLinks" spellcheck="false"
+                  placeholder="https://www.pointhouse.cn/courses/255/contents/20571&#10;https://www.pointhouse.cn/courses/255"></textarea>
+        <div class="field" style="margin-top:10px">
+          <span class="status-text info" id="cgLinksStatus"></span>
+          <span class="hint" id="cgPreview" style="margin-left:10px"></span>
+        </div>
+        <div class="hint api-note">贴小节链接（…/courses/255/contents/20571）→ 只做这一节，进度按<b>小题</b>显示；贴课程根链接（…/courses/255）→ 展开整本书，进度按<b>目录小节</b>显示并标明当前小节名称。重复运行会跳过已完成任务。</div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title"><span class="step-no">3</span>模型设置</div>
+          <div class="hint">为池馆的两个模型分别选择接口和模型；接口与 Key 在左侧「全局设置 → 接口管理」维护</div>
+        </div>
+        <div class="field">
+          <label for="cgTextCred">使用接口</label>
+          <select id="cgTextCred" style="flex:0 0 240px"></select>
+          <label for="cgModel">文本模型</label>
+          <div class="model-combo" data-model-slot="chiguan_text">
+            <input type="text" id="cgModel" autocomplete="off"
+                   spellcheck="false" placeholder="deepseek-v4.1-flash">
+            <button type="button" class="combo-btn" title="选择最近使用的模型">▾</button>
+            <div class="combo-menu" hidden></div>
+          </div>
+          <button type="button" class="ghost small" id="saveCgTextModelBtn">保存文本模型</button>
+        </div>
+        <div class="field">
+          <label for="cgAudioCred">使用接口</label>
+          <select id="cgAudioCred" style="flex:0 0 240px"></select>
+          <label for="cgAudioModel">音频转写模型（ASR）</label>
+          <div class="model-combo" data-model-slot="chiguan_audio">
+            <input type="text" id="cgAudioModel" autocomplete="off"
+                   spellcheck="false" placeholder="FunAudioLLM/SenseVoiceSmall 或 qwen3-asr-flash">
+            <button type="button" class="combo-btn" title="选择最近使用的模型">▾</button>
+            <div class="combo-menu" hidden></div>
+          </div>
+          <button type="button" class="ghost small" id="saveCgAudioModelBtn">保存音频模型</button>
+        </div>
+        <div class="model-status-line"><span class="status-text info" id="cgModelsStatus"></span></div>
+        <div class="hint api-note" style="margin-top:4px">文本模型用于阅读题目、生成开放题答案；音频转写模型（ASR）只在题目没有标准答案、没有原文却带听力音频时才会调用。音频模型可填硅基流动的 <code>FunAudioLLM/SenseVoiceSmall</code>（免费）或百炼的 <code>qwen3-asr-flash</code>，程序会按模型名自动选择转写接口。四个模型输入框右侧都有「▾」下拉，会记住你保存过的模型名，点一下就能切换。</div>
+      </section>
+
+      <section class="card">
+        <div class="progress-head">
+          <div class="progress-left">
+            <div class="step-title"><span class="step-no">4</span>运行进度</div>
+            <div class="summary" id="cgSummary"></div>
+          </div>
+          <div class="actions">
+            <button class="primary" id="cgStart">▶ 开始运行<kbd>F8</kbd></button>
+            <button class="danger" id="cgStop" disabled>⏹ 停止<kbd>F9</kbd></button>
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:6px">
+          <label for="cgPace">提交节奏</label>
+          <select id="cgPace" style="flex:0 0 320px">
+            <option value="slow">保守：90 秒 + 15 秒/题（上限 300 秒）</option>
+            <option value="standard" selected>标准：60 秒 + 10 秒/题（上限 180 秒）</option>
+            <option value="fast">快速：20 秒 + 5 秒/题（上限 60 秒）</option>
+            <option value="instant">不等待：0 秒（填完立刻提交）</option>
+          </select>
+          <label class="switch-wrap" for="cgFillOnly" style="margin-left:14px">
+            <input type="checkbox" id="cgFillOnly">
+            <span>只填不提交（先核对，不计完成）</span>
+          </label>
+          <span class="status-text info" id="cgRunOptStatus"></span>
+        </div>
+        <div class="hint" id="cgPaceHint" style="margin:0 0 10px"></div>
+        <div id="cgRows"></div>
+        <details style="margin-top:12px">
+          <summary class="hint" style="cursor:pointer">运行日志（点击展开）</summary>
+          <pre id="cgLog" class="cg-log"></pre>
+        </details>
+      </section>
+    </main>
+
+    <!-- ================= 全局设置 ================= -->
+    <main class="view" id="view-settings" hidden>
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title">接口管理（多 Key 共享）</div>
+          <div class="hint">每条接口 = 名称 + 服务商 + 接口地址 + API Key；同一个服务商可以添加多条（例如主号 / 备用）。各模块的模型槽位分别绑定其中一条接口。密钥只保存在本机，界面只显示掩码</div>
+        </div>
+        <div id="credList"></div>
+        <div class="field" style="margin-top:10px">
+          <button type="button" class="ghost small" id="addCredBtn">＋ 添加接口</button>
+          <button type="button" class="primary small" id="saveCredsBtn">保存接口设置</button>
+          <span class="status-text info" id="credStatus"></span>
+        </div>
+        <div class="hint api-note">留空 API Key = 保持原有 Key 不变；删除一条接口后，绑定它的模型槽位会自动回退到第一条接口。旧版单 Key 配置会在首次运行时自动迁移为「默认接口」。</div>
+      </section>
+    </main>
+
+    <!-- ================= 关于 / 更新 ================= -->
+    <main class="view" id="view-about" hidden>
+      <section class="card">
+        <div class="card-head">
+          <div class="step-title">课业助手<span class="about-tag">v2.0</span></div>
+          <div class="hint">仅本地内测，暂不上传或发布</div>
+        </div>
+        <ul class="about-list">
+          <li><b>洛谷团队作业助手</b>：完整保留 v1 最终版的全部功能与逻辑（验证码等待 / 自动验证码 / 提交弹窗处理 / 提交过于频繁等待 / 断点续做 / 手动 AC 识别 / 比赛按本场提交记录跳过），继续使用原有数据文件，升级不丢记录。</li>
+          <li><b>池馆听力助手</b>：粘贴池馆小节链接（按小题计进度）或课程根链接（整本书按目录小节计进度并显示当前小节名称），自动取题、听音频作答并在页面提交；登录态、进度（<code>chiguan_progress.json</code>）与任务本（<code>taskbook_chiguan.txt</code>）独立保存。</li>
+          <li><b>学习通助手</b>：规划中（课程作业、章节测验、刷课等后续评估）。</li>
+          <li><b>配置方式</b>：「接口管理」可同时保存多条 API Key（同服务商可多条）；洛谷文本 / 视觉、池馆文本 / 音频四个模型槽位分别绑定接口与模型。</li>
+          <li><b>热键</b>：F8 开始运行、F9 停止，按当前选中的模块（洛谷 / 池馆）生效。</li>
+          <li><b>上一正式版</b>：v1 最终版，<a href="https://github.com/mymyuh/luogu-team-helper/releases/tag/v1" target="_blank" rel="noopener">GitHub Release v1</a>。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+</div>
 
 <script>
 const rowsEl = document.getElementById('rows');
@@ -402,15 +663,13 @@ const stopBtn = document.getElementById('stop');
 const pill = document.getElementById('pill');
 const pillText = document.getElementById('pillText');
 const summaryEl = document.getElementById('summary');
-const apiKeyInput = document.getElementById('apiKey');
-const providerEl = document.getElementById('provider');
-const apiBaseInput = document.getElementById('apiBase');
 const modelInput = document.getElementById('model');
-const modelListEl = document.getElementById('modelList');
-const apiStatus = document.getElementById('apiStatus');
+const modelCombos = Array.from(document.querySelectorAll('.model-combo'));
 const linksInput = document.getElementById('links');
 const linksStatus = document.getElementById('linksStatus');
-const saveApiBtn = document.getElementById('saveApiBtn');
+const modelStatus = document.getElementById('modelStatus');
+const saveModelBtn = document.getElementById('saveModelBtn');
+const globalApiSummary = document.getElementById('globalApiSummary');
 const loginBadge = document.getElementById('loginBadge');
 const loginText = document.getElementById('loginText');
 const loginBtn = document.getElementById('loginBtn');
@@ -421,20 +680,94 @@ const captchaStatus = document.getElementById('captchaStatus');
 const captchaAutoEl = document.getElementById('captchaAuto');
 const captchaAutoStatus = document.getElementById('captchaAutoStatus');
 const visionPanel = document.getElementById('visionPanel');
-const visionKeyInput = document.getElementById('visionKey');
-const visionBaseInput = document.getElementById('visionBase');
+const visionCredEl = document.getElementById('visionCred');
 const visionModelInput = document.getElementById('visionModel');
 const visionStatus = document.getElementById('visionStatus');
 const saveVisionBtn = document.getElementById('saveVisionBtn');
+const visionKeyInfo = document.getElementById('visionKeyInfo');
+const luoguTextCredEl = document.getElementById('luoguTextCred');
+const luoguNavStatus = document.getElementById('luoguNavStatus');
+const viewTitle = document.getElementById('viewTitle');
+const viewSubtitle = document.getElementById('viewSubtitle');
 
+const credListEl = document.getElementById('credList');
+const addCredBtn = document.getElementById('addCredBtn');
+const saveCredsBtn = document.getElementById('saveCredsBtn');
+const credStatus = document.getElementById('credStatus');
+
+const cgLinksInput = document.getElementById('cgLinks');
+const cgLinksStatus = document.getElementById('cgLinksStatus');
+const cgPreview = document.getElementById('cgPreview');
+const cgModelInput = document.getElementById('cgModel');
+const cgAudioModelInput = document.getElementById('cgAudioModel');
+const cgModelsStatus = document.getElementById('cgModelsStatus');
+const saveCgTextModelBtn = document.getElementById('saveCgTextModelBtn');
+const saveCgAudioModelBtn = document.getElementById('saveCgAudioModelBtn');
+const cgTextCredEl = document.getElementById('cgTextCred');
+const cgAudioCredEl = document.getElementById('cgAudioCred');
+const cgPaceEl = document.getElementById('cgPace');
+const cgPaceHint = document.getElementById('cgPaceHint');
+const cgFillOnlyEl = document.getElementById('cgFillOnly');
+const cgRunOptStatus = document.getElementById('cgRunOptStatus');
+const PACE_INFO = {
+  slow: { label: '保守', base: 90, perq: 15, max: 300 },
+  standard: { label: '标准', base: 60, perq: 10, max: 180 },
+  fast: { label: '快速', base: 20, perq: 5, max: 60 },
+  instant: { label: '不等待', base: 0, perq: 0, max: 0 }
+};
+function updateCgPaceHint() {
+  if (!cgPaceHint) return;
+  const key = cgPaceEl.value || 'standard';
+  const p = PACE_INFO[key] || PACE_INFO.standard;
+  if (p.base <= 0 && p.perq <= 0) {
+    cgPaceHint.textContent = '当前档位「不等待」：填完答案立刻点提交，0 秒等待。提交间隔过短可能触发平台风控，仅建议明确知情时使用，后果自负。';
+    return;
+  }
+  const sample = Math.min(p.max, p.base + 5 * p.perq);
+  cgPaceHint.textContent = '当前档位「' + p.label + '」：填完后先停 ' + p.base + ' 秒，再按题目数每题加 ' + p.perq +
+    ' 秒，整题最多 ' + p.max + ' 秒（例：5 题约停 ' + sample + ' 秒）。';
+}
+const cgSummary = document.getElementById('cgSummary');
+const cgRows = document.getElementById('cgRows');
+const cgLog = document.getElementById('cgLog');
+const cgStartBtn = document.getElementById('cgStart');
+const cgStopBtn = document.getElementById('cgStop');
+const cgLoginBadge = document.getElementById('cgLoginBadge');
+const cgLoginText = document.getElementById('cgLoginText');
+const cgLoginBtn = document.getElementById('cgLoginBtn');
+const cgCheckLoginBtn = document.getElementById('cgCheckLoginBtn');
+const cgLoginMsg = document.getElementById('cgLoginMsg');
+
+const VIEW_META = {
+  luogu: {
+    title: '洛谷团队作业助手',
+    subtitle: '粘贴题单或比赛链接，自动解题、编译、提交并获取评测结果'
+  },
+  chiguan: {
+    title: '池馆听力助手',
+    subtitle: '粘贴池馆课程或小节链接，自动听音频、作答并在页面上提交'
+  },
+  settings: {
+    title: '全局设置',
+    subtitle: '接口（多 API Key）与密钥由所有模块共享；密钥只保存在本机'
+  },
+  about: {
+    title: '关于 / 更新',
+    subtitle: '课业助手 v2.0 · 模块与数据说明'
+  }
+};
+
+let activeView = 'luogu';
 let board = { rows: [], running: null, busy: false, stopping: false };
 let loginState = { logged_in: null, name: '', login_running: false, checking: false, message: '' };
-let apiHasKey = false;
-let apiKeyMasked = '';
-let visionHasKey = false;
-let visionKeyMasked = '';
+let cgState = {
+  busy: false, stopping: false, stage: 'idle', message: '', rows: [], current: null,
+  stats: {}, logs: [], login: { state: 'unknown', message: '尚未检查池馆登录状态' }
+};
+let configState = { credentials: [], providers: {} };
 let linksTimer = null;
-let linksDirty = false;
+let cgLinksTimer = null;
+let cgLoginChecking = false;
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
@@ -442,29 +775,46 @@ function esc(s) {
   }[c]));
 }
 
-const STATUS_TEXT = {
-  pending: '待运行', expanding: '展开题单', running: '运行中',
-  done: '完成', partial: '部分完成', failed: '失败', stopped: '已停止'
-};
-const STATUS_CSS = {
-  pending: 'pending', expanding: 'running', running: 'running',
-  done: 'done', partial: 'partial', failed: 'failed', stopped: 'stopped'
-};
+function setStatus(el, text, cls) {
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'status-text ' + (cls || 'info');
+}
+
+async function postJson(url, payload) {
+  const res = await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {})
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok || !data.ok) throw new Error(data.error || '操作失败，请重试');
+  return data;
+}
 
 const PROVIDERS = {
   dashscope: {
+    label: '阿里云百炼（DashScope）',
     base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     models: ['deepseek-v4.1-flash', 'deepseek-v3', 'qwen-plus', 'qwen-max']
   },
   deepseek: {
+    label: 'DeepSeek 官方',
     base: 'https://api.deepseek.com/v1',
     models: ['deepseek-chat', 'deepseek-reasoner']
   },
   siliconflow: {
+    label: '硅基流动 SiliconFlow',
     base: 'https://api.siliconflow.cn/v1',
     models: ['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-R1']
   },
-  custom: { base: '', models: [] }
+  custom: { label: '自定义接口', base: '', models: [] }
+};
+
+const AUDIO_SUGGEST = {
+  siliconflow: ['FunAudioLLM/SenseVoiceSmall', 'TeleAI/TeleSpeechASR'],
+  dashscope: ['qwen3-asr-flash'],
+  custom: ['whisper-1', 'gpt-4o-transcribe', 'qwen3-asr-flash']
 };
 
 function inferProvider(base) {
@@ -475,14 +825,291 @@ function inferProvider(base) {
   return 'custom';
 }
 
-function applyProviderModels(pid) {
-  const p = PROVIDERS[pid] || PROVIDERS.custom;
-  modelListEl.innerHTML = (p.models || []).map(m => '<option value="' + esc(m) + '"></option>').join('');
+function providerLabel(pid) {
+  return (PROVIDERS[pid] && PROVIDERS[pid].label) || pid || '自定义';
 }
 
-function setStatus(el, text, cls) {
-  el.textContent = text || '';
-  el.className = 'status-text ' + (cls || 'info');
+function credById(id) {
+  return (configState.credentials || []).find(c => c.id === id) || null;
+}
+
+function fillCredSelect(sel, selectedId, allowEmpty) {
+  if (!sel) return;
+  const creds = configState.credentials || [];
+  let html = allowEmpty ? '<option value="">跟随默认接口</option>' : '';
+  html += creds.map(c =>
+    '<option value="' + esc(c.id) + '">' + esc(c.name || '未命名') + '</option>'
+  ).join('');
+  if (!creds.length) html = '<option value="">（请先在全局设置添加接口）</option>';
+  sel.innerHTML = html;
+  if (selectedId && creds.some(c => c.id === selectedId)) sel.value = selectedId;
+  else if (!allowEmpty && creds.length) sel.value = creds[0].id;
+}
+
+/* ---------------- 模型记忆下拉（最近保存过的模型 + 该接口常用模型） ---------------- */
+function modelHistoryFor(slot) {
+  const hist = configState.model_history || {};
+  return Array.isArray(hist[slot]) ? hist[slot].filter(Boolean) : [];
+}
+
+function providerModelsForSlot(slot) {
+  if (slot === 'chiguan_audio') {
+    const c = credById(cgAudioCredEl.value);
+    const pid = (c && c.provider) || 'dashscope';
+    return AUDIO_SUGGEST[pid] || AUDIO_SUGGEST.custom || [];
+  }
+  let sel = null;
+  if (slot === 'luogu_text') sel = luoguTextCredEl;
+  else if (slot === 'luogu_vision') sel = visionCredEl;
+  else if (slot === 'chiguan_text') sel = cgTextCredEl;
+  const c = sel ? credById(sel.value) : null;
+  const pid = (c && c.provider) || 'dashscope';
+  return (PROVIDERS[pid] || PROVIDERS.dashscope).models || [];
+}
+
+function closeAllCombos(except) {
+  modelCombos.forEach(c => {
+    if (c !== except) {
+      const m = c.querySelector('.combo-menu');
+      if (m) m.hidden = true;
+    }
+  });
+}
+
+function openCombo(combo, filterText) {
+  const slot = combo.getAttribute('data-model-slot');
+  const input = combo.querySelector('input');
+  const menu = combo.querySelector('.combo-menu');
+  if (!menu) return;
+  const hist = modelHistoryFor(slot);
+  const rec = providerModelsForSlot(slot).filter(m => !hist.includes(m));
+  const f = String(filterText || '').trim().toLowerCase();
+  const pick = arr => arr.filter(m => !f || m.toLowerCase().includes(f));
+  const h = pick(hist), r = pick(rec);
+  const cur = input ? input.value.trim() : '';
+  let html = '';
+  if (h.length) {
+    html += '<div class="combo-head">最近保存过（已记住）</div>';
+    html += h.map(m =>
+      '<div class="combo-item" data-model="' + esc(m) + '"><span>' + esc(m) + '</span>' +
+      (m === cur ? '<span class="combo-tag">当前</span>' : '<span class="combo-tag">点选填入</span>') +
+      '</div>'
+    ).join('');
+  }
+  if (r.length) {
+    html += '<div class="combo-head">' + (h.length ? '该接口的常用模型' : '常用模型（保存后会自动记住）') + '</div>';
+    html += r.map(m =>
+      '<div class="combo-item" data-model="' + esc(m) + '"><span>' + esc(m) + '</span></div>'
+    ).join('');
+  }
+  if (!html) {
+    html = '<div class="combo-empty">还没有记住任何模型：粘贴模型名称并点保存后就会记住，下次直接点这里切换，不用再复制。</div>';
+  }
+  menu.innerHTML = html;
+  menu.hidden = false;
+  closeAllCombos(combo);
+}
+
+function refreshModelLists() {
+  // 接口切换后，若某个模型下拉正处于展开状态，按新接口的常用模型重新渲染
+  modelCombos.forEach(combo => {
+    const menu = combo.querySelector('.combo-menu');
+    if (menu && !menu.hidden) openCombo(combo, '');
+  });
+}
+
+function updateGlobalSummary() {
+  if (!globalApiSummary) return;
+  const creds = configState.credentials || [];
+  if (!creds.length) {
+    globalApiSummary.textContent = '尚未配置任何接口，请先到左侧「全局设置 → 接口管理」添加接口与 API Key。';
+    return;
+  }
+  const names = creds.map(c => c.name + (c.has_key ? '' : '（缺 Key）')).join('、');
+  globalApiSummary.textContent = '已配置 ' + creds.length + ' 条接口：' + names + '；可在左侧「全局设置 → 接口管理」维护，在下方为模型选择接口。';
+}
+
+function updateVisionInfo() {
+  if (!visionKeyInfo) return;
+  const c = credById(visionCredEl.value);
+  if (!c) {
+    visionKeyInfo.textContent = '尚未选择视觉接口：请先在「全局设置 → 接口管理」添加接口。';
+  } else if (!c.has_key) {
+    visionKeyInfo.textContent = '所选视觉接口缺少 API Key，请到「全局设置 → 接口管理」补全。';
+  } else {
+    visionKeyInfo.textContent = '当前视觉接口：' + c.name + '（' + providerLabel(c.provider) + '，Key ' + c.api_key_masked + '，地址 ' + c.base_url + '）';
+  }
+}
+
+function applyConfig(cfg) {
+  if (!cfg) return;
+  configState = {
+    credentials: cfg.credentials || [],
+    providers: cfg.providers || {},
+    model_history: cfg.model_history || {}
+  };
+  closeAllCombos(null);
+  renderCredRows();
+  fillCredSelect(luoguTextCredEl, cfg.luogu_text_credential);
+  fillCredSelect(visionCredEl, cfg.luogu_vision_credential, true);
+  fillCredSelect(cgTextCredEl, cfg.chiguan_text_credential);
+  fillCredSelect(cgAudioCredEl, cfg.chiguan_audio_credential, true);
+  modelInput.value = cfg.model || '';
+  visionModelInput.value = cfg.vision_model || '';
+  cgModelInput.value = cfg.chiguan_text_model || '';
+  cgAudioModelInput.value = cfg.chiguan_audio_model || '';
+  if (cfg.captcha_wait !== undefined && cfg.captcha_wait !== null) captchaWaitEl.value = String(cfg.captcha_wait);
+  captchaAutoEl.checked = !!cfg.captcha_auto;
+  visionPanel.hidden = !cfg.captcha_auto;
+  if (cfg.captcha_auto) {
+    setStatus(captchaAutoStatus, '✓ 已开启：' + (cfg.vision_model || 'qwen3.8-omni-flash'), 'ok');
+  } else {
+    setStatus(captchaAutoStatus, '', 'info');
+  }
+  if (cfg.chiguan_pace && PACE_INFO[cfg.chiguan_pace]) cgPaceEl.value = cfg.chiguan_pace;
+  updateCgPaceHint();
+  cgFillOnlyEl.checked = !!cfg.chiguan_fill_only;
+  refreshModelLists();
+  updateGlobalSummary();
+  updateVisionInfo();
+}
+
+/* ---------------- 接口管理 ---------------- */
+function credRowHtml(c) {
+  const pid = c.provider || 'dashscope';
+  const providerOpts = Object.keys(PROVIDERS).map(id =>
+    '<option value="' + id + '"' + (id === pid ? ' selected' : '') + '>' + esc(PROVIDERS[id].label) + '</option>'
+  ).join('');
+  return '<div class="cred-row" data-id="' + esc(c.id || '') + '">' +
+    '<input class="cred-name" placeholder="接口名称（如 百炼主号）" value="' + esc(c.name || '') + '">' +
+    '<select class="cred-provider">' + providerOpts + '</select>' +
+    '<input class="cred-base" placeholder="接口地址" value="' + esc(c.base_url || '') + '">' +
+    '<input class="cred-key" type="password" autocomplete="off" spellcheck="false" placeholder="' +
+      (c.has_key ? ('已保存：' + esc(c.api_key_masked || '') + '（留空保持不变）') : '粘贴 API Key') + '">' +
+    '<button type="button" class="ghost small cred-del">删除</button>' +
+    '<div class="cred-tag">' + (c.has_key ? ('✓ 已保存 Key：' + esc(c.api_key_masked || '') + ' · ' + esc(c.base_url || '')) : '尚未保存 Key') + '</div>' +
+    '</div>';
+}
+
+function renderCredRows() {
+  const creds = configState.credentials || [];
+  credListEl.innerHTML = creds.length
+    ? creds.map(credRowHtml).join('')
+    : '<div class="empty">还没有接口。点击下方「添加接口」，填入名称、服务商、接口地址和 API Key 后保存。</div>';
+  bindCredRows();
+}
+
+function bindCredRows() {
+  credListEl.querySelectorAll('.cred-row').forEach(row => {
+    const provEl = row.querySelector('.cred-provider');
+    const baseEl = row.querySelector('.cred-base');
+    provEl.addEventListener('change', () => {
+      const pid = provEl.value;
+      const preset = PROVIDERS[pid] || PROVIDERS.custom;
+      const oldBases = Object.values(PROVIDERS).map(p => p.base).filter(Boolean);
+      if (preset.base && (!baseEl.value.trim() || oldBases.includes(baseEl.value.trim().replace(/\/+$/, '')))) {
+        baseEl.value = preset.base;
+      }
+    });
+    baseEl.addEventListener('input', () => {
+      const inferred = inferProvider(baseEl.value);
+      if (provEl.value !== inferred && (PROVIDERS[inferred] || {}).base) provEl.value = inferred;
+    });
+    row.querySelector('.cred-del').addEventListener('click', () => {
+      row.remove();
+      if (!credListEl.querySelector('.cred-row')) {
+        credListEl.innerHTML = '<div class="empty">还没有接口。点击下方「添加接口」，填入名称、服务商、接口地址和 API Key 后保存。</div>';
+      }
+      setStatus(credStatus, '已删除，点「保存接口设置」后生效', 'info');
+    });
+  });
+}
+
+function collectCredsFromUi() {
+  const rows = [...credListEl.querySelectorAll('.cred-row')];
+  const out = [];
+  for (const row of rows) {
+    const id = row.dataset.id || '';
+    const name = row.querySelector('.cred-name').value.trim();
+    const provider = row.querySelector('.cred-provider').value;
+    const base_url = row.querySelector('.cred-base').value.trim();
+    const api_key = row.querySelector('.cred-key').value.trim();
+    const old = credById(id);
+    if (!name) throw new Error('请为每条接口填写名称');
+    if (!base_url) throw new Error('接口「' + name + '」缺少接口地址');
+    if (!api_key && !(old && old.has_key)) throw new Error('接口「' + name + '」缺少 API Key');
+    const item = { id: id, name: name, provider: provider, base_url: base_url, api_key: api_key };
+    out.push(item);
+  }
+  return out;
+}
+
+async function saveCreds() {
+  setStatus(credStatus, '正在保存…', 'info');
+  saveCredsBtn.disabled = true;
+  try {
+    const creds = collectCredsFromUi();
+    const data = await postJson('/api/config', { credentials: creds });
+    applyConfig(data);
+    setStatus(credStatus, '✓ 已保存，共 ' + data.credentials.length + ' 条接口', 'ok');
+    return true;
+  } catch (e) {
+    setStatus(credStatus, e.message || '保存失败', 'err');
+    return false;
+  } finally {
+    saveCredsBtn.disabled = false;
+  }
+}
+
+function ensureCredsReady(requiredSlotEl, label) {
+  const creds = configState.credentials || [];
+  if (!creds.length) {
+    switchView('settings');
+    setStatus(credStatus, '请先在「接口管理」添加接口和 API Key', 'err');
+    return false;
+  }
+  if (requiredSlotEl && requiredSlotEl.value) {
+    const c = credById(requiredSlotEl.value);
+    if (!c || !c.has_key) {
+      switchView('settings');
+      setStatus(credStatus, '接口「' + (c ? c.name : '') + '」缺少 API Key，请补全后保存', 'err');
+      return false;
+    }
+  }
+  return true;
+}
+
+/* ---------------- 洛谷模块 ---------------- */
+const STATUS_TEXT = {
+  pending: '待运行', expanding: '展开题单', running: '运行中',
+  done: '完成', partial: '部分完成', failed: '失败', stopped: '已停止'
+};
+const STATUS_CSS = {
+  pending: 'pending', expanding: 'running', running: 'running',
+  done: 'done', partial: 'partial', failed: 'failed', stopped: 'stopped'
+};
+
+function updateTopPill() {
+  pill.classList.remove('busy', 'done');
+  if (activeView === 'luogu') {
+    const rows = board.rows || [];
+    if (board.stopping) { pill.classList.add('busy'); pillText.textContent = '正在停止…'; }
+    else if (board.busy) { pill.classList.add('busy'); pillText.textContent = '运行中'; }
+    else if (rows.length && rows.every(r => r.status === 'done')) { pill.classList.add('done'); pillText.textContent = '全部完成'; }
+    else if (rows.length && rows.every(r => ['done', 'partial', 'failed', 'stopped'].includes(r.status))) { pillText.textContent = '已结束'; }
+    else { pillText.textContent = rows.length ? '就绪' : '等待输入'; }
+  } else if (activeView === 'chiguan') {
+    if (cgState.stopping) { pill.classList.add('busy'); pillText.textContent = '正在停止…'; }
+    else if (cgState.busy) { pill.classList.add('busy'); pillText.textContent = '运行中'; }
+    else if (cgState.stage === 'done') { pill.classList.add('done'); pillText.textContent = '全部完成'; }
+    else if (cgState.stage === 'failed') { pillText.textContent = '运行出错'; }
+    else if (cgState.stage === 'stopped') { pillText.textContent = '已停止'; }
+    else { pillText.textContent = '就绪'; }
+  } else if (activeView === 'settings') {
+    pillText.textContent = '接口管理';
+  } else {
+    pillText.textContent = 'v2.0';
+  }
 }
 
 function refreshButtonLabels() {
@@ -492,19 +1119,16 @@ function refreshButtonLabels() {
   stopBtn.innerHTML = board.stopping ? '停止中…' : '⏹ 停止' + (!board.busy ? '' : '<kbd>F9</kbd>');
 }
 
-function updatePill(rows) {
-  pill.classList.remove('busy', 'done');
-  if (board.stopping) {
-    pill.classList.add('busy'); pillText.textContent = '正在停止…';
-  } else if (board.busy) {
-    pill.classList.add('busy'); pillText.textContent = '运行中';
-  } else if (rows.length && rows.every(r => r.status === 'done')) {
-    pill.classList.add('done'); pillText.textContent = '全部完成';
-  } else if (rows.length && rows.every(r => ['done', 'partial', 'failed', 'stopped'].includes(r.status))) {
-    pillText.textContent = '已结束';
-  } else {
-    pillText.textContent = rows.length ? '就绪' : '等待输入';
-  }
+function switchView(name) {
+  if (!VIEW_META[name]) return;
+  activeView = name;
+  document.querySelectorAll('main.view').forEach(el => { el.hidden = (el.id !== 'view-' + name); });
+  document.querySelectorAll('.side-item[data-view]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === name);
+  });
+  viewTitle.textContent = VIEW_META[name].title;
+  viewSubtitle.textContent = VIEW_META[name].subtitle;
+  updateTopPill();
 }
 
 function renderLogin() {
@@ -521,15 +1145,18 @@ function renderLogin() {
   checkLoginBtn.disabled = !!l.login_running || !!l.checking || !!board.busy;
   checkLoginBtn.textContent = (l.checking && !l.login_running) ? '检测中…' : '刷新状态';
   loginMsg.textContent = l.message || '';
-  loginMsg.className = 'status-text ' + (
-    l.logged_in === false ? 'err' : (l.logged_in === true && !l.login_running ? 'ok' : 'info'));
+  loginMsg.className = 'status-text ' + (l.logged_in === false ? 'err' : (l.logged_in === true && !l.login_running ? 'ok' : 'info'));
 }
 
 function render() {
   refreshButtonLabels();
   renderLogin();
+  if (luoguNavStatus) {
+    luoguNavStatus.hidden = !board.busy;
+    luoguNavStatus.textContent = board.stopping ? '停止中' : '运行中';
+  }
   const rows = board.rows || [];
-  updatePill(rows);
+  updateTopPill();
   if (!rows.length) {
     summaryEl.textContent = '';
     rowsEl.innerHTML = '<div class="empty">还没有题单或比赛。请在上方粘贴题单/比赛链接，然后点击「开始运行」。</div>';
@@ -571,7 +1198,7 @@ async function refresh() {
     board = await res.json();
     if (board.login) loginState = board.login;
     render();
-  } catch (e) { /* server unavailable */ }
+  } catch (e) {}
 }
 
 async function refreshLogin() {
@@ -581,9 +1208,7 @@ async function refreshLogin() {
     loginState = data;
     renderLogin();
     return data;
-  } catch (e) {
-    return loginState;
-  }
+  } catch (e) { return loginState; }
 }
 
 async function loginNow() {
@@ -600,7 +1225,7 @@ async function loginNow() {
       return;
     }
     loginState = data;
-    if (data.state) { board = data.state; }
+    if (data.state) board = data.state;
     render();
   } catch (e) {
     setStatus(loginMsg, '启动登录失败，请重试', 'err');
@@ -615,103 +1240,38 @@ async function refreshLoginClick() {
   await refreshLogin();
 }
 
-async function loadInitial() {
-  try {
-    const cfgRes = await fetch('/api/config', { cache: 'no-store' });
-    const cfg = await cfgRes.json();
-    apiHasKey = !!cfg.has_key;
-    apiKeyMasked = cfg.api_key_masked || '';
-    apiBaseInput.value = cfg.api_base || '';
-    modelInput.value = cfg.model || '';
-    if (cfg.captcha_wait !== undefined && cfg.captcha_wait !== null) {
-      captchaWaitEl.value = String(cfg.captcha_wait);
-    }
-    visionHasKey = !!cfg.vision_has_key;
-    visionKeyMasked = cfg.vision_api_key_masked || '';
-    visionBaseInput.value = cfg.vision_api_base || '';
-    visionModelInput.value = cfg.vision_model || '';
-    visionKeyInput.placeholder = visionHasKey
-      ? ('已保存：' + visionKeyMasked + '（留空保持不变）')
-      : (apiHasKey ? '留空则复用上方 API Key' : '粘贴视觉 API Key');
-    captchaAutoEl.checked = !!cfg.captcha_auto;
-    if (cfg.captcha_auto) {
-      visionPanel.hidden = false;
-      setStatus(captchaAutoStatus, '✓ 已开启：' + (cfg.vision_model || 'qwen3.8-omni-flash') +
-        (cfg.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
-    } else {
-      visionPanel.hidden = true;
-      setStatus(captchaAutoStatus, '', 'info');
-    }
-    providerEl.value = (cfg.provider && PROVIDERS[cfg.provider])
-      ? cfg.provider : inferProvider(apiBaseInput.value);
-    applyProviderModels(providerEl.value);
-    if (apiHasKey) {
-      apiKeyInput.placeholder = '已保存：' + apiKeyMasked + '（留空保持不变，粘贴新 Key 可覆盖）';
-      setStatus(apiStatus, '✓ 已配置', 'ok');
-    } else {
-      apiKeyInput.placeholder = '粘贴你的 API Key';
-      setStatus(apiStatus, '请填写 API Key', 'info');
-    }
-  } catch (e) {}
-  try {
-    const linksRes = await fetch('/api/links', { cache: 'no-store' });
-    const data = await linksRes.json();
-    if (!linksInput.value) linksInput.value = data.text || '';
-    setStatus(linksStatus, linksInput.value.trim() ? '已载入' : '', 'info');
-  } catch (e) {}
-  refreshLogin();
-  refresh();
-}
-
-async function saveApi() {
-  const key = apiKeyInput.value.trim();
-  const base = apiBaseInput.value.trim();
+async function saveLuoguModel() {
   const model = modelInput.value.trim();
-  if (!key && !apiHasKey) {
-    setStatus(apiStatus, '请先填写 API Key', 'err');
-    apiKeyInput.focus();
-    return false;
-  }
-  if (!base) {
-    setStatus(apiStatus, '请填写接口地址（或选择服务商）', 'err');
-    apiBaseInput.focus();
-    return false;
-  }
-  if (!model) {
-    setStatus(apiStatus, '请填写模型名', 'err');
-    modelInput.focus();
-    return false;
-  }
-  setStatus(apiStatus, '正在保存…', 'info');
-  saveApiBtn.disabled = true;
+  if (!model) { setStatus(modelStatus, '请填写文本模型', 'err'); modelInput.focus(); return false; }
+  if (!ensureCredsReady(luoguTextCredEl, '洛谷文本模型')) return false;
+  setStatus(modelStatus, '正在保存…', 'info');
   try {
-    const res = await fetch('/api/config', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: key, provider: providerEl.value, api_base: base, model: model
-      })
+    const data = await postJson('/api/config', {
+      model: model, luogu_text_credential: luoguTextCredEl.value
     });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      setStatus(apiStatus, data.error || '保存失败', 'err');
-      return false;
-    }
-    apiHasKey = !!data.has_key;
-    apiKeyMasked = data.api_key_masked || '';
-    apiKeyInput.value = '';
-    apiKeyInput.placeholder = '已保存：' + apiKeyMasked + '（留空保持不变，粘贴新 Key 可覆盖）';
-    if (!visionHasKey && !visionKeyInput.value.trim()) {
-      visionKeyInput.placeholder = '留空则复用上方 API Key';
-    }
-    apiBaseInput.value = data.api_base || base;
-    modelInput.value = data.model || model;
-    setStatus(apiStatus, '✓ 已保存', 'ok');
+    applyConfig(data);
+    setStatus(modelStatus, '✓ 已保存 · 已记住', 'ok');
     return true;
   } catch (e) {
-    setStatus(apiStatus, '保存失败，请重试', 'err');
+    setStatus(modelStatus, e.message || '保存失败', 'err');
     return false;
-  } finally {
-    saveApiBtn.disabled = false;
+  }
+}
+
+async function saveVisionModel() {
+  const model = visionModelInput.value.trim();
+  if (!model) { setStatus(visionStatus, '请填写视觉模型', 'err'); visionModelInput.focus(); return false; }
+  setStatus(visionStatus, '正在保存…', 'info');
+  try {
+    const data = await postJson('/api/config', {
+      vision_model: model, luogu_vision_credential: visionCredEl.value
+    });
+    applyConfig(data);
+    setStatus(visionStatus, '✓ 已保存 · 已记住', 'ok');
+    return true;
+  } catch (e) {
+    setStatus(visionStatus, e.message || '保存失败', 'err');
+    return false;
   }
 }
 
@@ -720,7 +1280,7 @@ async function saveLinks(showStatus) {
   try {
     const res = await fetch('/api/links', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: text })
+      body: JSON.stringify({ module: 'luogu', text: text })
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
@@ -736,17 +1296,10 @@ async function saveLinks(showStatus) {
   }
 }
 
-linksInput.addEventListener('input', () => {
-  linksDirty = true;
-  setStatus(linksStatus, '输入中…', 'info');
-  clearTimeout(linksTimer);
-  linksTimer = setTimeout(() => { linksDirty = false; saveLinks(false); }, 550);
-});
-
 async function startNow() {
   if (board.busy) return;
+  if (activeView !== 'luogu') return;
   clearTimeout(linksTimer);
-  // 0) 先确认洛谷登录状态
   if (loginState.logged_in !== true) {
     setStatus(loginMsg, '正在确认洛谷登录状态…', 'info');
     await refreshLogin();
@@ -764,15 +1317,9 @@ async function startNow() {
     setStatus(loginMsg, '无法确认洛谷登录状态，请点击「登录洛谷」或「刷新状态」后再试', 'err');
     return;
   }
-  // 1) 确保 API 配置有效
-  const key = apiKeyInput.value.trim();
-  if (!apiHasKey && !key) {
-    setStatus(apiStatus, '请先填写 API Key', 'err');
-    apiKeyInput.focus();
-    return;
-  }
-  const ok = await saveApi();
-  if (!ok) return;
+  if (!ensureCredsReady(luoguTextCredEl, '洛谷文本模型')) return;
+  const okModel = await saveLuoguModel();
+  if (!okModel) return;
   const saved = await saveLinks(true);
   if (!saved) return;
   if (!linksInput.value.trim()) {
@@ -781,21 +1328,18 @@ async function startNow() {
     return;
   }
   try {
-    const res = await fetch('/api/start', { method: 'POST' });
-    const data = await res.json();
+    const data = await postJson('/api/start', {});
     if (data.state) { board = data.state; render(); }
-    if (data.error) {
-      setStatus(linksStatus, data.error, 'err');
-      if (/登录/.test(data.error)) setStatus(loginMsg, data.error, 'err');
-    } else if (!data.started && !board.busy) {
-      setStatus(linksStatus, '没有待运行的题单（已完成或正在运行）', 'info');
-    }
-  } catch (e) {}
+  } catch (e) {
+    setStatus(linksStatus, e.message || '启动失败', 'err');
+    if (/登录/.test(e.message || '')) setStatus(loginMsg, e.message, 'err');
+  }
   refresh();
 }
 
 async function stopNow() {
   if (!board.busy) return;
+  if (activeView !== 'luogu') return;
   try {
     const res = await fetch('/api/stop', { method: 'POST' });
     const data = await res.json();
@@ -804,39 +1348,366 @@ async function stopNow() {
   refresh();
 }
 
-async function postConfig(payload) {
-  const res = await fetch('/api/config', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  let data = {};
-  try { data = await res.json(); } catch (e) {}
-  if (!res.ok || !data.ok) throw new Error(data.error || '保存失败，请重试');
-  return data;
+/* ---------------- 池馆模块 ---------------- */
+const CG_STATUS_TEXT = { running: '运行中', done: '完成', partial: '部分完成', failed: '失败', stopped: '已停止' };
+
+function renderCgLogin() {
+  const l = cgState.login || { state: 'unknown', message: '' };
+  let cls = 'wait', text = '尚未检查';
+  if (cgLoginChecking) { cls = 'wait'; text = '检测登录状态…'; }
+  else if (l.state === 'waiting') { cls = 'wait'; text = '等待浏览器登录…'; }
+  else if (l.state === 'logged_in') { cls = 'ok'; text = '已登录'; }
+  else if (l.state === 'none') { cls = 'no'; text = '未登录'; }
+  else if (l.state === 'failed') { cls = 'no'; text = '登录失败'; }
+  cgLoginBadge.className = 'login-badge ' + cls;
+  cgLoginText.textContent = text;
+  cgLoginBtn.disabled = cgState.busy || (l.state === 'waiting');
+  cgLoginBtn.textContent = l.state === 'waiting' ? '等待登录中…' : '登录池馆';
+  cgCheckLoginBtn.disabled = cgState.busy || cgLoginChecking || l.state === 'waiting';
+  cgCheckLoginBtn.textContent = cgLoginChecking ? '检测中…' : '刷新状态';
+  cgLoginMsg.textContent = l.message || '';
+  cgLoginMsg.className = 'status-text ' + (l.state === 'logged_in' ? 'ok' : (l.state === 'none' || l.state === 'failed' ? 'err' : 'info'));
 }
 
-function applyVisionConfig(data) {
-  if (!data || !data.ok) return;
-  apiHasKey = !!data.has_key;
-  apiKeyMasked = data.api_key_masked || apiKeyMasked;
-  visionHasKey = !!data.vision_has_key;
-  visionKeyMasked = data.vision_api_key_masked || '';
-  if (data.vision_api_base) visionBaseInput.value = data.vision_api_base;
-  if (data.vision_model) visionModelInput.value = data.vision_model;
-  captchaAutoEl.checked = !!data.captcha_auto;
-  visionKeyInput.value = '';
-  visionKeyInput.placeholder = visionHasKey
-    ? ('已保存：' + visionKeyMasked + '（留空保持不变）')
-    : (apiHasKey ? '留空则复用上方 API Key' : '粘贴视觉 API Key');
+function renderCgRow(r) {
+  const st = r.status || 'running';
+  const total = Math.max(1, r.total || 0);
+  const done = Math.min(r.done || 0, r.total || 0);
+  let pct = r.total ? Math.round(done / total * 100) : 0;
+  if (st === 'running') pct = Math.max(pct, 3);
+  if (st === 'done') pct = 100;
+  const cur = r.current || {};
+  let big = '', loc = '', now = '', sub = '', miniPct = 0;
+  if (r.mode === 'book') {
+    big = '第 ' + done + ' / ' + (r.total || 0) + ' 节';
+    loc = [r.course, cur.unit || r.unit, cur.part || r.part].filter(Boolean).join(' · ');
+    now = cur.section || r.section || '';
+    const secLabel = cur.section_index ? ('第 ' + cur.section_index + '/' + cur.section_total + ' 节') : '';
+    const taskLabel = cur.task ? ('本节任务 ' + (cur.task_index || 1) + '/' + (cur.task_total || 1) + ' · ' + cur.task) : '准备中…';
+    sub = [secLabel, taskLabel].filter(Boolean).join(' · ') +
+      (cur.q_total_in_task ? (' · 第 ' + (cur.q_index || 0) + '/' + cur.q_total_in_task + ' 小题') : '');
+    miniPct = cur.q_total_in_task ? Math.round((cur.q_index || 0) / cur.q_total_in_task * 100) : 0;
+  } else {
+    big = '第 ' + done + ' / ' + (r.total || 0) + ' 小题';
+    loc = [r.course, r.unit, r.part].filter(Boolean).join(' · ');
+    now = cur.section || r.section || r.title || '';
+    const taskLabel = cur.task ? ('Task ' + (cur.task_index || 1) + '/' + (cur.task_total || 1) + ' · ' + cur.task) : '';
+    sub = [taskLabel, '本题 第 ' + (cur.q_index || 0) + '/' + (cur.q_total_in_task || cur.q_total || 0) + ' 小题'].filter(Boolean).join(' · ');
+    miniPct = (cur.q_total_in_task || cur.q_total) ? Math.round((cur.q_index || 0) / (cur.q_total_in_task || cur.q_total) * 100) : 0;
+  }
+  const stats = r.stats || {};
+  const statsHtml = '<div class="cg-stats">' +
+    '<span>标准答案 ' + (stats.standard || 0) + '</span>' +
+    '<span>解析参考 ' + (stats.reference || 0) + '</span>' +
+    '<span>AI 作答 ' + (stats.ai_text || 0) + '</span>' +
+    '<span>音频转写后 AI ' + (stats.ai_asr || 0) + '</span>' +
+    '<span>需人工 ' + (stats.manual || 0) + '</span>' +
+    (r.message ? '<span>' + esc(r.message) + '</span>' : '') +
+    '</div>';
+  return '<div class="cg-row ' + esc(st) + '">' +
+    '<div class="cg-head"><span class="cg-badge">' + (CG_STATUS_TEXT[st] || st) + '</span>' +
+    '<span class="cg-title" title="' + esc(r.title || r.url) + '">' + esc(r.title || r.url) + '</span>' +
+    '<span class="cg-sub">' + (r.mode === 'book' ? '整本书' : '单链接') + '</span></div>' +
+    '<div class="cg-topline"><span class="cg-big">' + esc(big) + '</span>' +
+    '<span class="cg-sub">' + (r.total ? pct + '%' : '') + '</span></div>' +
+    '<div class="cg-bar"><div class="cg-fill" style="width:' + pct + '%"></div></div>' +
+    (loc ? '<div class="cg-loc">' + esc(loc) + '</div>' : '') +
+    (now ? '<div class="cg-now">' + esc(now) + '</div>' : '') +
+    (sub ? '<div class="cg-loc">' + esc(sub) + '</div>' : '') +
+    '<div class="cg-mini"><div class="cg-mini-fill" style="width:' + Math.max(0, Math.min(100, miniPct)) + '%"></div></div>' +
+    statsHtml + '</div>';
 }
+
+function renderCg() {
+  renderCgLogin();
+  cgStartBtn.disabled = !!cgState.busy;
+  cgStartBtn.innerHTML = cgState.busy ? '运行中…' : '▶ 开始运行<kbd>F8</kbd>';
+  cgStopBtn.disabled = !cgState.busy || !!cgState.stopping;
+  cgStopBtn.innerHTML = cgState.stopping ? '停止中…' : '⏹ 停止' + (!cgState.busy ? '' : '<kbd>F9</kbd>');
+  const rows = cgState.rows || [];
+  const st = cgState.stats || {};
+  if (cgState.busy) {
+    cgSummary.textContent = cgState.message || '运行中…';
+  } else if (rows.length) {
+    cgSummary.textContent = (cgState.message || '已结束') +
+      ' · 标准 ' + (st.standard || 0) + ' / 参考 ' + (st.reference || 0) +
+      ' / AI ' + (st.ai_text || 0) + ' / 音频转写后 AI ' + (st.ai_asr || 0) +
+      ' / 需人工 ' + (st.manual || 0);
+  } else {
+    cgSummary.textContent = cgState.message && cgState.stage !== 'idle' ? cgState.message : '';
+  }
+  if (!rows.length) {
+    cgRows.innerHTML = '<div class="empty">还没有运行中的池馆任务。在上方粘贴课程或小节链接，选好模型后点击「开始运行」。<br>整本书按小节计数并显示当前小节名称；单链接按小题计数。</div>';
+  } else {
+    cgRows.innerHTML = rows.map(renderCgRow).join('');
+  }
+  const logs = cgState.logs || [];
+  cgLog.textContent = logs.length ? logs.join('\n') : '暂无日志';
+  cgLog.scrollTop = cgLog.scrollHeight;
+  updateTopPill();
+}
+
+async function refreshCg() {
+  try {
+    const res = await fetch('/api/chiguan/board', { cache: 'no-store' });
+    cgState = await res.json();
+    renderCg();
+  } catch (e) {}
+}
+
+async function cgLoginNow() {
+  if (cgState.busy) return;
+  setStatus(cgLoginMsg, '正在打开池馆登录窗口…', 'info');
+  try {
+    const data = await postJson('/api/chiguan/login', {});
+    if (data.state) cgState = data.state;
+    renderCg();
+    setStatus(cgLoginMsg, data.message || '请在弹出的浏览器窗口中完成登录', 'info');
+    if (!data.started) refreshCg();
+  } catch (e) {
+    setStatus(cgLoginMsg, e.message || '打开登录窗口失败', 'err');
+  }
+}
+
+async function cgCheckLoginNow() {
+  if (cgLoginChecking || cgState.busy) return;
+  cgLoginChecking = true;
+  renderCgLogin();
+  setStatus(cgLoginMsg, '正在读取本机保存的池馆登录态…', 'info');
+  try {
+    const data = await postJson('/api/chiguan/check_login', {});
+    if (data.state) cgState = data.state;
+    renderCg();
+  } catch (e) {
+    setStatus(cgLoginMsg, e.message || '检查失败', 'err');
+  } finally {
+    cgLoginChecking = false;
+    renderCgLogin();
+  }
+}
+
+async function saveChiguanLinks(showStatus) {
+  const text = cgLinksInput.value;
+  try {
+    const res = await fetch('/api/links', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ module: 'chiguan', text: text })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      if (showStatus) setStatus(cgLinksStatus, data.error || '保存失败', 'err');
+      return false;
+    }
+    setStatus(cgLinksStatus, text.trim() ? '✓ 已保存到 taskbook_chiguan.txt' : '', text.trim() ? 'ok' : 'info');
+    previewCgLink();
+    return true;
+  } catch (e) {
+    if (showStatus) setStatus(cgLinksStatus, '保存失败，请重试', 'err');
+    return false;
+  }
+}
+
+async function previewCgLink() {
+  const first = cgLinksInput.value.split(/\r?\n/).map(s => s.trim()).find(s => s && !s.startsWith('#'));
+  if (!first) { cgPreview.textContent = ''; return; }
+  cgPreview.textContent = '识别中…';
+  try {
+    const res = await fetch('/api/chiguan/preview?url=' + encodeURIComponent(first));
+    const data = await res.json();
+    if (!data.ok) { cgPreview.textContent = '⚠ ' + (data.error || '链接无法识别'); return; }
+    if (data.kind === 'book') {
+      cgPreview.textContent = '识别为整本书「' + data.title + '」：约 ' + data.entries + ' 节 / ' + data.tasks + ' 个任务，进度按节显示';
+    } else {
+      cgPreview.textContent = '识别为小节「' + data.title + '」：' + data.tasks + ' 个任务（' + (data.task_names || []).join('、') + '），进度按小题显示';
+    }
+  } catch (e) { cgPreview.textContent = ''; }
+}
+
+async function saveCgTextModel() {
+  const textModel = cgModelInput.value.trim();
+  if (!textModel) { setStatus(cgModelsStatus, '文本模型：请填写模型名称', 'err'); cgModelInput.focus(); return false; }
+  if (!ensureCredsReady(cgTextCredEl, '池馆文本模型')) return false;
+  setStatus(cgModelsStatus, '正在保存文本模型…', 'info');
+  try {
+    const data = await postJson('/api/config', {
+      chiguan_text_model: textModel,
+      chiguan_text_credential: cgTextCredEl.value
+    });
+    applyConfig(data);
+    setStatus(cgModelsStatus, '✓ 文本模型已保存并记住：' + textModel, 'ok');
+    return true;
+  } catch (e) {
+    setStatus(cgModelsStatus, e.message || '保存失败', 'err');
+    return false;
+  }
+}
+
+async function saveCgAudioModel() {
+  const audioModel = cgAudioModelInput.value.trim();
+  if (!audioModel) { setStatus(cgModelsStatus, '音频转写模型（ASR）：请填写模型名称', 'err'); cgAudioModelInput.focus(); return false; }
+  if (!ensureCredsReady(cgAudioCredEl, '池馆音频模型')) return false;
+  setStatus(cgModelsStatus, '正在保存音频模型…', 'info');
+  try {
+    const data = await postJson('/api/config', {
+      chiguan_audio_model: audioModel,
+      chiguan_audio_credential: cgAudioCredEl.value
+    });
+    applyConfig(data);
+    setStatus(cgModelsStatus, '✓ 音频模型已保存并记住：' + audioModel, 'ok');
+    return true;
+  } catch (e) {
+    setStatus(cgModelsStatus, e.message || '保存失败', 'err');
+    return false;
+  }
+}
+
+async function saveCgRunOpts() {
+  try {
+    const data = await postJson('/api/config', {
+      chiguan_pace: cgPaceEl.value,
+      chiguan_fill_only: cgFillOnlyEl.checked
+    });
+    applyConfig(data);
+    setStatus(cgRunOptStatus, '✓ 已保存', 'ok');
+  } catch (e) {
+    setStatus(cgRunOptStatus, e.message || '保存失败', 'err');
+  }
+}
+
+async function startChiguan() {
+  if (cgState.busy) return;
+  if (activeView !== 'chiguan') return;
+  clearTimeout(cgLinksTimer);
+  if (!cgLinksInput.value.trim()) {
+    setStatus(cgLinksStatus, '请先填写至少一条池馆课程或小节链接', 'err');
+    cgLinksInput.focus();
+    return;
+  }
+  if (!cgModelInput.value.trim()) {
+    setStatus(cgModelsStatus, '文本模型：请填写模型名称', 'err');
+    cgModelInput.focus();
+    return;
+  }
+  if (!ensureCredsReady(cgTextCredEl, '池馆文本模型')) return;
+  const savedLinks = await saveChiguanLinks(true);
+  if (!savedLinks) return;
+  const okText = await saveCgTextModel();
+  if (!okText) return;
+  if (cgAudioModelInput.value.trim()) {
+    if (!ensureCredsReady(cgAudioCredEl, '池馆音频模型')) return;
+    const okAudio = await saveCgAudioModel();
+    if (!okAudio) return;
+    await saveCgRunOpts();
+  } else {
+    await saveCgRunOpts();
+  }
+  try {
+    const data = await postJson('/api/chiguan/start', { text: cgLinksInput.value });
+    if (data.state) cgState = data.state;
+    renderCg();
+    if (data.error) setStatus(cgLinksStatus, data.error, 'err');
+  } catch (e) {
+    setStatus(cgLinksStatus, e.message || '启动失败', 'err');
+  }
+}
+
+async function stopChiguan() {
+  if (!cgState.busy) return;
+  try {
+    const data = await postJson('/api/chiguan/stop', {});
+    if (data.state) cgState = data.state;
+    renderCg();
+  } catch (e) {}
+}
+
+/* ---------------- 事件绑定与初始化 ---------------- */
+credListEl.addEventListener('click', () => {});
+addCredBtn.addEventListener('click', () => {
+  const pid = 'dashscope';
+  if (!credListEl.querySelector('.cred-row')) credListEl.innerHTML = '';
+  const div = document.createElement('div');
+  div.innerHTML = credRowHtml({ id: '', name: '', provider: pid, base_url: PROVIDERS[pid].base, has_key: false });
+  const row = div.firstElementChild;
+  credListEl.appendChild(row);
+  bindCredRows();
+  row.querySelector('.cred-name').focus();
+});
+saveCredsBtn.addEventListener('click', saveCreds);
+
+luoguTextCredEl.addEventListener('change', refreshModelLists);
+cgTextCredEl.addEventListener('change', refreshModelLists);
+visionCredEl.addEventListener('change', updateVisionInfo);
+cgAudioCredEl.addEventListener('change', () => {});
+
+linksInput.addEventListener('input', () => {
+  setStatus(linksStatus, '输入中…', 'info');
+  clearTimeout(linksTimer);
+  linksTimer = setTimeout(() => saveLinks(false), 550);
+});
+cgLinksInput.addEventListener('input', () => {
+  setStatus(cgLinksStatus, '输入中…', 'info');
+  clearTimeout(cgLinksTimer);
+  cgLinksTimer = setTimeout(() => saveChiguanLinks(false), 550);
+});
+
+saveModelBtn.addEventListener('click', saveLuoguModel);
+saveVisionBtn.addEventListener('click', saveVisionModel);
+saveCgTextModelBtn.addEventListener('click', saveCgTextModel);
+saveCgAudioModelBtn.addEventListener('click', saveCgAudioModel);
+modelInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveLuoguModel(); });
+visionModelInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveVisionModel(); });
+cgModelInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveCgTextModel(); });
+cgAudioModelInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveCgAudioModel(); });
+
+/* 模型记忆下拉交互：点输入框/「▾」展开，点条目填入，点外部或 Esc 关闭 */
+modelCombos.forEach(combo => {
+  const input = combo.querySelector('input');
+  const btn = combo.querySelector('.combo-btn');
+  const menu = combo.querySelector('.combo-menu');
+  if (!input || !btn || !menu) return;
+  btn.addEventListener('mousedown', e => e.preventDefault());
+  btn.addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (menu.hidden) openCombo(combo, ''); else menu.hidden = true;
+  });
+  input.addEventListener('focus', () => { if (menu.hidden) openCombo(combo, ''); });
+  input.addEventListener('click', () => { if (menu.hidden) openCombo(combo, ''); });
+  input.addEventListener('input', () => { if (!menu.hidden) openCombo(combo, input.value); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape') menu.hidden = true;
+  });
+  menu.addEventListener('mousedown', e => {
+    const item = e.target.closest('.combo-item');
+    if (!item) return;
+    e.preventDefault();
+    const val = item.getAttribute('data-model') || '';
+    input.value = val;
+    menu.hidden = true;
+    const slot = combo.getAttribute('data-model-slot');
+    const st = {
+      luogu_text: modelStatus,
+      luogu_vision: visionStatus,
+      chiguan_text: cgModelsStatus,
+      chiguan_audio: cgModelsStatus
+    }[slot];
+    if (slot === 'chiguan_text') setStatus(st, '已填入文本模型 ' + val + '，点「保存文本模型」生效', 'info');
+    else if (slot === 'chiguan_audio') setStatus(st, '已填入音频模型 ' + val + '，点「保存音频模型」生效', 'info');
+    else if (st) setStatus(st, '已填入 ' + val + '，点保存按钮生效', 'info');
+  });
+});
+document.addEventListener('mousedown', e => {
+  if (!e.target.closest('.model-combo')) closeAllCombos(null);
+});
+cgPaceEl.addEventListener('change', () => { updateCgPaceHint(); saveCgRunOpts(); });
+cgFillOnlyEl.addEventListener('change', saveCgRunOpts);
 
 captchaAutoEl.addEventListener('change', async () => {
   const want = captchaAutoEl.checked;
   if (!want) {
-    setStatus(captchaAutoStatus, '正在关闭…', 'info');
     try {
-      const data = await postConfig({ captcha_auto: false });
-      applyVisionConfig(data);
+      const data = await postJson('/api/config', { captcha_auto: false });
+      applyConfig(data);
       setStatus(captchaAutoStatus, '已关闭：遇到验证码时仍按等待时间人工输入', 'info');
     } catch (e) {
       captchaAutoEl.checked = true;
@@ -845,117 +1716,91 @@ captchaAutoEl.addEventListener('change', async () => {
     return;
   }
   visionPanel.hidden = false;
-  const typedKey = visionKeyInput.value.trim();
-  const mainReusable = apiHasKey && providerEl.value === 'dashscope';
-  if (!typedKey && !visionHasKey && !mainReusable) {
+  const c = credById(visionCredEl.value);
+  if (!c || !c.has_key) {
     captchaAutoEl.checked = false;
-    setStatus(captchaAutoStatus, '自动验证码需要接入视觉 API：请在下方填写视觉 API Key（默认使用阿里云百炼 qwen3.8-omni-flash）', 'err');
-    setStatus(visionStatus, '请先填写视觉 API Key 并保存', 'err');
-    visionKeyInput.focus();
+    visionPanel.hidden = true;
+    setStatus(captchaAutoStatus, '自动验证码需要视觉接口：请先在「全局设置 → 接口管理」添加并保存可用的接口', 'err');
     return;
   }
   setStatus(captchaAutoStatus, '正在开启…', 'info');
   try {
-    const data = await postConfig({
+    const data = await postJson('/api/config', {
       captcha_auto: true,
-      vision_api_key: typedKey,
-      vision_api_base: visionBaseInput.value.trim(),
-      vision_model: visionModelInput.value.trim()
+      vision_model: visionModelInput.value.trim() || 'qwen3.8-omni-flash',
+      luogu_vision_credential: visionCredEl.value
     });
-    applyVisionConfig(data);
-    setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3.8-omni-flash') +
-      (data.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
-    setStatus(visionStatus, '✓ 视觉 API 已就绪', 'ok');
+    applyConfig(data);
+    setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3.8-omni-flash'), 'ok');
   } catch (e) {
     captchaAutoEl.checked = false;
+    visionPanel.hidden = true;
     setStatus(captchaAutoStatus, e.message || '开启失败', 'err');
   }
 });
 
-saveVisionBtn.addEventListener('click', async () => {
-  setStatus(visionStatus, '正在保存…', 'info');
-  try {
-    const data = await postConfig({
-      vision_api_key: visionKeyInput.value.trim(),
-      vision_api_base: visionBaseInput.value.trim(),
-      vision_model: visionModelInput.value.trim()
-    });
-    applyVisionConfig(data);
-    setStatus(visionStatus, '✓ 视觉 API 已保存', 'ok');
-    if (captchaAutoEl.checked) {
-      setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3.8-omni-flash') +
-        (data.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
-    }
-  } catch (e) {
-    setStatus(visionStatus, e.message || '保存失败', 'err');
-  }
-});
-
-document.getElementById('visionEyeBtn').addEventListener('click', () => {
-  const isPwd = visionKeyInput.type === 'password';
-  visionKeyInput.type = isPwd ? 'text' : 'password';
-  document.getElementById('visionEyeBtn').textContent = isPwd ? '隐藏' : '显示';
-});
-visionKeyInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveVisionBtn.click(); });
-visionBaseInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveVisionBtn.click(); });
-visionModelInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveVisionBtn.click(); });
-
 captchaWaitEl.addEventListener('change', async () => {
-  const value = captchaWaitEl.value;
   setStatus(captchaStatus, '正在保存…', 'info');
   try {
-    const res = await fetch('/api/config', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ captcha_wait: Number(value) })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      setStatus(captchaStatus, data.error || '保存失败', 'err');
-      return;
-    }
+    const data = await postJson('/api/config', { captcha_wait: Number(captchaWaitEl.value) });
     if (data.captcha_wait !== undefined) captchaWaitEl.value = String(data.captcha_wait);
     setStatus(captchaStatus, '✓ 已保存', 'ok');
   } catch (e) {
-    setStatus(captchaStatus, '保存失败，请重试', 'err');
+    setStatus(captchaStatus, e.message || '保存失败', 'err');
   }
 });
 
-providerEl.addEventListener('change', () => {
-  const pid = providerEl.value;
-  applyProviderModels(pid);
-  if (pid !== 'custom') {
-    apiBaseInput.value = PROVIDERS[pid].base;
-    modelInput.value = PROVIDERS[pid].models[0];
-  }
-  setStatus(apiStatus, '已切换服务商，点「保存 API」生效', 'info');
-});
-apiBaseInput.addEventListener('input', () => {
-  const inferred = inferProvider(apiBaseInput.value);
-  if (providerEl.value !== inferred) {
-    providerEl.value = inferred;
-    applyProviderModels(inferred);
-  }
-});
-
-document.getElementById('eyeBtn').addEventListener('click', () => {
-  const isPwd = apiKeyInput.type === 'password';
-  apiKeyInput.type = isPwd ? 'text' : 'password';
-  document.getElementById('eyeBtn').textContent = isPwd ? '隐藏' : '显示';
-});
 loginBtn.addEventListener('click', loginNow);
 checkLoginBtn.addEventListener('click', refreshLoginClick);
-saveApiBtn.addEventListener('click', saveApi);
-apiKeyInput.addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });
-document.getElementById('apiBase').addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });
-document.getElementById('model').addEventListener('keydown', e => { if (e.key === 'Enter') saveApi(); });
+cgLoginBtn.addEventListener('click', cgLoginNow);
+cgCheckLoginBtn.addEventListener('click', cgCheckLoginNow);
+startBtn.addEventListener('click', startNow);
+stopBtn.addEventListener('click', stopNow);
+cgStartBtn.addEventListener('click', startChiguan);
+cgStopBtn.addEventListener('click', stopChiguan);
 
-window.addEventListener('keydown', e => {
-  if (e.key === 'F8') { e.preventDefault(); startNow(); }
-  if (e.key === 'F9') { e.preventDefault(); stopNow(); }
+document.querySelectorAll('.side-item[data-view]').forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 
+window.addEventListener('keydown', e => {
+  if (e.key !== 'F8' && e.key !== 'F9') return;
+  if (activeView === 'luogu') {
+    e.preventDefault();
+    if (e.key === 'F8') startNow(); else stopNow();
+  } else if (activeView === 'chiguan') {
+    e.preventDefault();
+    if (e.key === 'F8') startChiguan(); else stopChiguan();
+  }
+});
+
+async function loadInitial() {
+  try {
+    const cfgRes = await fetch('/api/config', { cache: 'no-store' });
+    applyConfig(await cfgRes.json());
+  } catch (e) {}
+  try {
+    const linksRes = await fetch('/api/links', { cache: 'no-store' });
+    const data = await linksRes.json();
+    if (!linksInput.value) linksInput.value = data.text || '';
+    setStatus(linksStatus, linksInput.value.trim() ? '已载入' : '', 'info');
+  } catch (e) {}
+  try {
+    const cgRes = await fetch('/api/links?module=chiguan', { cache: 'no-store' });
+    const data = await cgRes.json();
+    if (!cgLinksInput.value) cgLinksInput.value = data.text || '';
+    setStatus(cgLinksStatus, cgLinksInput.value.trim() ? '已载入' : '', 'info');
+    if (cgLinksInput.value.trim()) previewCgLink();
+  } catch (e) {}
+  refreshLogin();
+  refresh();
+  refreshCg();
+}
+
 loadInitial();
-setInterval(refresh, 700);
+setInterval(() => { refresh(); if (activeView === 'chiguan') refreshCg(); }, 700);
+setInterval(() => { if (cgState.busy) refreshCg(); }, 400);
+
 </script>
 </body>
 </html>

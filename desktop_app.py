@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""洛谷团队作业助手 · 桌面版入口
+"""课业助手 v2.0 · 桌面版入口
 
 开发模式运行:   python desktop_app.py
-打包后运行:     洛谷团队作业助手.exe
+打包后运行:     课业助手.exe
 
 冻结（PyInstaller）模式下同一个 exe 还负责执行子脚本：
     exe [-u] path/to/script.py [args...]
@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-APP_TITLE = "洛谷团队作业助手"
+APP_TITLE = "课业助手"
 
 
 def app_home():
@@ -130,18 +130,27 @@ def run_desktop():
     window = webview.create_window(
         APP_TITLE,
         url,
-        width=1120,
-        height=820,
-        min_size=(920, 640),
+        width=1280,
+        height=840,
+        min_size=(1000, 660),
         background_color="#eef2f8",
     )
 
-    def on_closing():
+    def any_task_running():
+        return bool(board.worker_alive or taskboard.CHIGUAN.snapshot().get("busy"))
+
+    def stop_all_tasks():
         if board.worker_alive:
+            board.stop()
+        if taskboard.CHIGUAN.snapshot().get("busy"):
+            taskboard.CHIGUAN.stop()
+
+    def on_closing():
+        if any_task_running():
             try:
                 return bool(window.create_confirmation_dialog(
                     "任务正在运行",
-                    "关闭窗口会立即停止当前题目并退出软件，确定要退出吗？"))
+                    "关闭窗口会立即停止当前任务并退出软件，确定要退出吗？"))
             except Exception:
                 return True
         return True
@@ -155,8 +164,8 @@ def run_desktop():
         webview.start(debug=False)
     finally:
         stop_event.set()
+        stop_all_tasks()
         if board.worker_alive:
-            board.stop()
             for _ in range(30):
                 if not board.worker_alive:
                     break

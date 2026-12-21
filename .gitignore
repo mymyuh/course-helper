@@ -2,7 +2,7 @@
 config.json
 .env
 .env.*
-credentials*
+credentials*.json
 secrets*
 
 # 运行数据
@@ -32,3 +32,6 @@ Thumbs.db
 .venv/
 venv/
 problem_progress.json
+chiguan_progress.json
+chiguan_browser/
+runs_chiguan/

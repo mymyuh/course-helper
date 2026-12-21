@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 from datetime import datetime
@@ -25,6 +26,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from winutil import HIDDEN_CREATIONFLAGS
+import credentials as creds_mod
+import chiguan as chiguan_mod
+CHIGUAN = chiguan_mod.CHIGUAN
 
 ROOT = Path(os.environ.get("LOCALJUDGE_HOME") or Path(__file__).resolve().parent).resolve()
 PY = sys.executable
@@ -34,6 +38,8 @@ PROGRESS = ROOT / "problem_progress.json"
 CONFIG_FILE = ROOT / "config.json"
 BENCH_DIR = ROOT / "benchmarks"
 BATCH_RUNS = ROOT / "batch_runs"
+# 池馆听力模块使用独立数据文件，避免与洛谷题单/比赛数据混在一起
+CHIGUAN_BOOK = ROOT / "taskbook_chiguan.txt"
 
 DEFAULT_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
@@ -1383,6 +1389,11 @@ setInterval(refresh, 700);
 """
 
 
+def _book_for(module):
+    """Return the taskbook file for a module (luogu default, chiguan separate)."""
+    return CHIGUAN_BOOK if str(module or "").strip().lower() == "chiguan" else BOOK
+
+
 def _read_config():
     try:
         data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -1407,30 +1418,13 @@ def _mask_key(key):
 
 
 def _public_config():
-    cfg = _read_config()
-    key = str(cfg.get("api_key") or "").strip()
-    vision_key = str(cfg.get("vision_api_key") or "").strip()
-    main_base = str(cfg.get("api_base") or DEFAULT_API_BASE)
-    default_vision_base = (main_base if "dashscope" in main_base.lower()
-                           else DEFAULT_VISION_API_BASE)
-    vision_base = str(cfg.get("vision_api_base") or default_vision_base)
-    vision_model = str(cfg.get("vision_model") or DEFAULT_VISION_MODEL)
-    return {
-        "ok": True,
-        "has_key": bool(key),
-        "api_key_masked": _mask_key(key),
-        "provider": str(cfg.get("provider") or ""),
-        "api_base": str(cfg.get("api_base") or DEFAULT_API_BASE),
-        "model": str(cfg.get("model") or DEFAULT_MODEL),
-        "captcha_wait": normalize_captcha_wait(cfg.get("captcha_wait", DEFAULT_CAPTCHA_WAIT)),
-        "captcha_auto": bool(cfg.get("captcha_auto")),
-        "vision_has_key": bool(vision_key),
-        "vision_api_key_masked": _mask_key(vision_key),
-        "vision_api_base": vision_base,
-        "vision_model": vision_model,
-        "vision_ready": bool(vision_key or key) and bool(vision_base) and bool(vision_model),
-        "vision_using_main_key": bool((not vision_key) and key),
-    }
+    cfg = creds_mod.normalize_config(_read_config())
+    out = creds_mod.public_config(cfg)
+    out["captcha_wait"] = normalize_captcha_wait(cfg.get("captcha_wait", DEFAULT_CAPTCHA_WAIT))
+    out["captcha_auto"] = bool(cfg.get("captcha_auto"))
+    out["chiguan_pace"] = str(cfg.get("chiguan_pace") or "standard")
+    out["chiguan_fill_only"] = bool(cfg.get("chiguan_fill_only"))
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1462,12 +1456,43 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"ok": True, **info}, ensure_ascii=False))
         elif path == "/api/config":
             self._send(200, json.dumps(_public_config(), ensure_ascii=False))
-        elif path == "/api/links":
+        elif path == "/api/chiguan/board":
+            self._send(200, json.dumps(CHIGUAN.snapshot(), ensure_ascii=False))
+        elif path == "/api/chiguan/preview":
+            qs = urllib.parse.parse_qs(query or "")
+            raw = (qs.get("url") or [""])[0]
             try:
-                text = BOOK.read_text(encoding="utf-8", errors="replace")
+                link = chiguan_mod.parse_link(raw)
+                resolved = chiguan_mod.resolve_link(link)
+                if link["kind"] == "book":
+                    entries = resolved["entries"]
+                    body = {
+                        "ok": True, "kind": "book", "title": resolved["title"],
+                        "entries": len(entries),
+                        "tasks": sum(len(e["tasks"]) for e in entries),
+                        "unit": "section",
+                    }
+                else:
+                    entry = resolved["entry"]
+                    body = {
+                        "ok": True, "kind": "section", "title": entry["section"],
+                        "unit": entry["unit"], "part": entry["part"],
+                        "entries": 1, "tasks": len(entry["tasks"]),
+                        "task_names": [t["name"] for t in entry["tasks"]],
+                        "unit": "question",
+                    }
+            except Exception as exc:  # noqa: BLE001
+                body = {"ok": False, "error": str(exc)}
+            self._send(200, json.dumps(body, ensure_ascii=False))
+        elif path == "/api/links":
+            module = "chiguan" if "module=chiguan" in query else "luogu"
+            book = _book_for(module)
+            try:
+                text = book.read_text(encoding="utf-8", errors="replace")
             except Exception:
                 text = ""
-            self._send(200, json.dumps({"ok": True, "text": text}, ensure_ascii=False))
+            self._send(200, json.dumps({"ok": True, "module": module, "text": text},
+                                       ensure_ascii=False))
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -1514,49 +1539,78 @@ class Handler(BaseHTTPRequestHandler):
             if text is None:
                 self._send(400, json.dumps({"ok": False, "error": "缺少 text"}, ensure_ascii=False))
                 return
+            module = str(payload.get("module") or "luogu").strip().lower()
+            book = _book_for(module)
             try:
-                tmp = BOOK.with_name(".taskbook.txt.tmp")
+                tmp = book.with_name("." + book.name + ".tmp")
                 tmp.write_text(str(text), encoding="utf-8")
-                os.replace(tmp, BOOK)
-                BOARD.scan()
+                os.replace(tmp, book)
+                if module != "chiguan":
+                    BOARD.scan()
             except Exception as exc:  # noqa: BLE001
                 self._send(500, json.dumps({"ok": False, "error": f"保存链接失败: {exc}"},
                                            ensure_ascii=False))
                 return
-            self._send(200, json.dumps({"ok": True, "state": BOARD.snapshot()},
-                                       ensure_ascii=False))
-        elif path == "/api/config":
+            body = {"ok": True, "module": module}
+            if module != "chiguan":
+                body["state"] = BOARD.snapshot()
+            self._send(200, json.dumps(body, ensure_ascii=False))
+        elif path == "/api/chiguan/start":
             cfg = _read_config()
-            api_key = str(payload.get("api_key") or "").strip()
-            api_base = str(payload.get("api_base") or "").strip()
-            model = str(payload.get("model") or "").strip()
-            provider = str(payload.get("provider") or "").strip()
-            vision_key = str(payload.get("vision_api_key") or "").strip()
-            vision_base = str(payload.get("vision_api_base") or "").strip()
-            vision_model = str(payload.get("vision_model") or "").strip()
-            has_api_fields = any(k in payload for k in ("api_key", "api_base", "model", "provider"))
-            has_vision_fields = any(k in payload for k in ("vision_api_key", "vision_api_base", "vision_model"))
+            links_text = payload.get("text")
+            if links_text is None:
+                links_text = CHIGUAN_BOOK.read_text(encoding="utf-8", errors="replace") if CHIGUAN_BOOK.exists() else ""
+            else:
+                try:
+                    tmp = CHIGUAN_BOOK.with_name("." + CHIGUAN_BOOK.name + ".tmp")
+                    tmp.write_text(str(links_text), encoding="utf-8")
+                    os.replace(tmp, CHIGUAN_BOOK)
+                except Exception as exc:  # noqa: BLE001
+                    self._send(500, json.dumps({"ok": False, "error": f"保存链接失败: {exc}"}, ensure_ascii=False))
+                    return
+            result = CHIGUAN.start(links_text, cfg)
+            result["state"] = CHIGUAN.snapshot()
+            self._send(200, json.dumps(result, ensure_ascii=False))
+        elif path == "/api/chiguan/stop":
+            result = CHIGUAN.stop()
+            result["state"] = CHIGUAN.snapshot()
+            self._send(200, json.dumps(result, ensure_ascii=False))
+        elif path == "/api/chiguan/login":
+            result = CHIGUAN.start_login()
+            result["state"] = CHIGUAN.snapshot()
+            self._send(200, json.dumps(result, ensure_ascii=False))
+        elif path == "/api/chiguan/check_login":
+            result = CHIGUAN.check_login()
+            result["state"] = CHIGUAN.snapshot()
+            self._send(200, json.dumps(result, ensure_ascii=False))
+        elif path == "/api/config":
+            cfg = creds_mod.normalize_config(_read_config())
+            if isinstance(payload.get("credentials"), list):
+                cfg = creds_mod.apply_credentials(cfg, payload.get("credentials"))
+            valid_ids = {c["id"] for c in cfg.get("credentials", [])}
+            for slot in creds_mod.SLOTS:
+                field = creds_mod.SLOT_CRED_FIELD[slot]
+                if field in payload:
+                    cid = str(payload.get(field) or "").strip()
+                    cfg[field] = cid if cid in valid_ids else ""
+            for slot in creds_mod.SLOTS:
+                field = creds_mod.SLOT_MODEL_FIELD[slot]
+                if field in payload:
+                    val = str(payload.get(field) or "").strip()
+                    if val:
+                        cfg[field] = val
+                        creds_mod.record_model_history(cfg, slot, val)
             if "captcha_wait" in payload:
                 cfg["captcha_wait"] = normalize_captcha_wait(payload.get("captcha_wait"))
-            if api_key:
-                cfg["api_key"] = api_key
-            if provider:
-                cfg["provider"] = provider
-            if api_base:
-                cfg["api_base"] = api_base.rstrip("/")
-            if model:
-                cfg["model"] = model
-            if vision_key:
-                cfg["vision_api_key"] = vision_key
-            if vision_base:
-                cfg["vision_api_base"] = vision_base.rstrip("/")
-            if vision_model:
-                cfg["vision_model"] = vision_model
-            if has_vision_fields:
-                if not str(cfg.get("vision_api_base") or "").strip():
-                    cfg["vision_api_base"] = DEFAULT_VISION_API_BASE
-                if not str(cfg.get("vision_model") or "").strip():
-                    cfg["vision_model"] = DEFAULT_VISION_MODEL
+            if "chiguan_pace" in payload:
+                pace = str(payload.get("chiguan_pace") or "standard").strip().lower()
+                cfg["chiguan_pace"] = pace if pace in {"slow", "standard", "fast", "instant"} else "standard"
+            if "chiguan_fill_only" in payload:
+                raw_fo = payload.get("chiguan_fill_only")
+                if isinstance(raw_fo, str):
+                    cfg["chiguan_fill_only"] = raw_fo.strip().lower() in {"1", "true", "yes", "on"}
+                else:
+                    cfg["chiguan_fill_only"] = bool(raw_fo)
             if "captcha_auto" in payload:
                 raw_auto = payload.get("captcha_auto")
                 if isinstance(raw_auto, str):
@@ -1564,26 +1618,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     enabled = bool(raw_auto)
                 if enabled:
-                    if not str(cfg.get("vision_api_key") or cfg.get("api_key") or "").strip():
+                    if not creds_mod.slot_ready(cfg, "luogu_vision"):
                         self._send(400, json.dumps({
                             "ok": False,
-                            "error": "自动验证码需要视觉 API：请填写视觉 API Key（可复用上方 API Key）"
+                            "error": "自动验证码需要视觉 API：请先在全局设置添加接口，并为洛谷视觉模型绑定可用的接口与模型"
                         }, ensure_ascii=False))
                         return
-                    if not str(cfg.get("vision_api_base") or "").strip():
-                        cfg["vision_api_base"] = DEFAULT_VISION_API_BASE
-                    if not str(cfg.get("vision_model") or "").strip():
-                        cfg["vision_model"] = DEFAULT_VISION_MODEL
                 cfg["captcha_auto"] = enabled
-            if has_api_fields:
-                if not str(cfg.get("api_base") or "").strip():
-                    cfg["api_base"] = DEFAULT_API_BASE
-                if not str(cfg.get("model") or "").strip():
-                    cfg["model"] = DEFAULT_MODEL
-                if not str(cfg.get("api_key") or "").strip():
-                    self._send(400, json.dumps({"ok": False, "error": "请先填写 API Key"},
-                                               ensure_ascii=False))
-                    return
+            creds_mod.sync_legacy_fields(cfg)
             try:
                 _write_config(cfg)
             except Exception as exc:  # noqa: BLE001
