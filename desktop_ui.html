@@ -282,7 +282,7 @@
       <span class="status-text info" id="captchaAutoStatus"></span>
     </div>
     <div class="vision-panel" id="visionPanel" hidden>
-      <div class="hint">开启后遇到点选验证码（如“请点击与 f 相同颜色的 r”“与 y 朝向相同的 r”等，字符、提示措辞都不固定，可能是任意字母/数字/符号，且严格区分大小写）时，会用视觉模型先读懂提示（颜色、大小写、朝向及参照字符关系），再自动识别并点击；识别失败、超时会自动回退到上面的人工等待。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3-vl-plus</code>，每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
+      <div class="hint">开启后遇到点选验证码（如“请点击侧向的数字2”“请点击正向的大写A”“与 f 相同颜色的 r”等，字符、提示措辞都不固定，可能是任意字母/数字/符号，且严格区分大小写）时，会用视觉模型先读懂提示（颜色、大小写、3D 朝向及参照字符关系），再自动识别并点击；识别失败、超时会自动回退到上面的人工等待。默认使用阿里云百炼 DashScope 的视觉模型 <code>qwen3.8-omni-flash</code>（自动关闭思考模式以保证速度），每次验证会消耗少量视觉 API 额度。若上方使用的不是阿里云百炼 Key，请在下面单独填写视觉 API Key。</div>
       <div class="field">
         <label for="visionKey">视觉 API Key</label>
         <div class="key-wrap">
@@ -297,7 +297,7 @@
                placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1">
         <label for="visionModel" class="sub-label">模型</label>
         <input type="text" id="visionModel" style="flex:0 0 175px" autocomplete="off"
-               spellcheck="false" placeholder="qwen3-vl-plus">
+               spellcheck="false" placeholder="qwen3.8-omni-flash">
       </div>
       <div class="field">
         <label></label>
@@ -605,7 +605,7 @@ async function loadInitial() {
     captchaAutoEl.checked = !!cfg.captcha_auto;
     if (cfg.captcha_auto) {
       visionPanel.hidden = false;
-      setStatus(captchaAutoStatus, '✓ 已开启：' + (cfg.vision_model || 'qwen3-vl-plus') +
+      setStatus(captchaAutoStatus, '✓ 已开启：' + (cfg.vision_model || 'qwen3.8-omni-flash') +
         (cfg.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
     } else {
       visionPanel.hidden = true;
@@ -818,7 +818,7 @@ captchaAutoEl.addEventListener('change', async () => {
   const mainReusable = apiHasKey && providerEl.value === 'dashscope';
   if (!typedKey && !visionHasKey && !mainReusable) {
     captchaAutoEl.checked = false;
-    setStatus(captchaAutoStatus, '自动验证码需要接入视觉 API：请在下方填写视觉 API Key（默认使用阿里云百炼 qwen3-vl-plus）', 'err');
+    setStatus(captchaAutoStatus, '自动验证码需要接入视觉 API：请在下方填写视觉 API Key（默认使用阿里云百炼 qwen3.8-omni-flash）', 'err');
     setStatus(visionStatus, '请先填写视觉 API Key 并保存', 'err');
     visionKeyInput.focus();
     return;
@@ -832,7 +832,7 @@ captchaAutoEl.addEventListener('change', async () => {
       vision_model: visionModelInput.value.trim()
     });
     applyVisionConfig(data);
-    setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3-vl-plus') +
+    setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3.8-omni-flash') +
       (data.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
     setStatus(visionStatus, '✓ 视觉 API 已就绪', 'ok');
   } catch (e) {
@@ -852,7 +852,7 @@ saveVisionBtn.addEventListener('click', async () => {
     applyVisionConfig(data);
     setStatus(visionStatus, '✓ 视觉 API 已保存', 'ok');
     if (captchaAutoEl.checked) {
-      setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3-vl-plus') +
+      setStatus(captchaAutoStatus, '✓ 已开启：' + (data.vision_model || 'qwen3.8-omni-flash') +
         (data.vision_using_main_key ? '（复用上方 API Key）' : ''), 'ok');
     }
   } catch (e) {

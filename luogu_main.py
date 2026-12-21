@@ -25,8 +25,8 @@ POLL_INTERVAL_SEC = 1.5
 MAX_CAPTCHA_RESUMES = 5
 DEFAULT_CAPTCHA_WAIT_SEC = 60
 DEFAULT_VISION_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-DEFAULT_VISION_MODEL = "qwen3-vl-plus"
-AI_CAPTCHA_MAX_ATTEMPTS = 3
+DEFAULT_VISION_MODEL = "qwen3.8-omni-flash"
+AI_CAPTCHA_MAX_ATTEMPTS = 6
 
 
 class MainSiteError(Exception):
@@ -158,8 +158,15 @@ def parse_vision_point(content, image_width, image_height):
     if data is None:
         raise ValueError(f"视觉模型未返回可解析的坐标: {text[:120]}")
     x = y = None
+    # Prefer the explicit centre point requested by the prompt; the bounding box
+    # (which includes the 3D extrusion) is only a fallback.
+    if data.get("x") is not None and data.get("y") is not None:
+        px = _normalize_vision_coord(data.get("x"), image_width)
+        py = _normalize_vision_coord(data.get("y"), image_height)
+        if px is not None and py is not None:
+            x, y = px, py
     box = data.get("box")
-    if isinstance(box, (list, tuple)) and len(box) == 4:
+    if (x is None or y is None) and isinstance(box, (list, tuple)) and len(box) == 4:
         xs = []
         ys = []
         for index, value in enumerate(box):
@@ -172,11 +179,6 @@ def parse_vision_point(content, image_width, image_height):
         if len(xs) == 2 and len(ys) == 2 and max(xs) - min(xs) < 400 and max(ys) - min(ys) < 400:
             x = sum(xs) / 2.0
             y = sum(ys) / 2.0
-    if (x is None or y is None) and data.get("x") is not None and data.get("y") is not None:
-        px = _normalize_vision_coord(data.get("x"), image_width)
-        py = _normalize_vision_coord(data.get("y"), image_height)
-        if px is not None and py is not None:
-            x, y = px, py
     if (x is None or y is None) and isinstance(data.get("point"), (list, tuple)) and len(data["point"]) >= 2:
         px = _normalize_vision_coord(data["point"][0], image_width)
         py = _normalize_vision_coord(data["point"][1], image_height)
@@ -628,24 +630,24 @@ CAPTCHA_REGION_JS = r"""
 }
 """
 
-VISION_CAPTCHA_PROMPT = """这是网页上的人机验证弹窗截图。图中会有一段中文提示，说明要点击哪个字符。
-提示的措辞、涉及的字符和条件都不固定，可能是任意字符（任意大小写英文字母、数字、汉字、符号），
-也可能是任意形式的描述，例如但不限于：
-- 直接指定颜色、大小写或字符（如“请点击红色大写R”“点击蓝色数字7”“点击最小的字母”）；
-- 指定与图中另一个字符的关系（如“与 f 相同颜色的 r”“与 y 朝向相同的 r”“与 M 大小写相同的 k”），
-  参照字符和目标是哪个字母/是否大小写都可能变化；
-- 上述条件的组合（如“与 f 相同颜色的大写 R”“与 y 朝向相同的蓝色 r”）。
-请完全以图中实际写出的提示为准，不要假设字符一定来自某个固定集合（例如不要默认只有 R、r、F、f、Y、y）。
-特别注意：
-- 英文字母严格区分大小写：R 和 r 是两个不同的字符，f 和 F、y 和 Y 同理，绝不能混用；
-- 参照字符（与…相同…）本身不是要点击的目标，除非提示明确要求点击它；
-- “颜色相同/不同”“朝向相同/不同”“大小写相同/不同”都是独立条件，需要逐个核对；
-- 若提示要求按顺序点击多个字符（如“请依次点击…”），只返回当前应该点击的下一个字符。
-要求：
-1. 颜色、大小写、字符形状、朝向（倾斜方向）都必须与提示完全匹配；
-2. 返回 0 到 1000 的相对坐标（0,0 是截图左上角，1000,1000 是右下角）；
-3. 如果能确定目标字符的外接框，请一并给出框的左上角和右下角；
-4. 只输出一行 JSON，不要任何解释：{"target": "提示要求点击的目标字符及简要理由", "x": 中心x, "y": 中心y, "box": [x1, y1, x2, y2]}"""
+VISION_CAPTCHA_PROMPT = """这是网页上的人机验证截图（常见为网易易盾“空间推理”点选验证码）。图中若干个立体字符（字母/数字，大小写、颜色、朝向可能各不相同，同一个字符可能出现多次）散布在灰底图内；截图下方或上方的中文小字是本题提示，请以页面给出的提示文字为准。提示的措辞、字符和条件都不固定，常见形式例如：
+- 指定颜色/大小写/字符：如“请点击红色大写R”“请点击蓝色小写y”“请点击数字2”“请点击灰色数字4”；
+- 指定朝向：如“请点击正向的大写A”“请点击侧向的大写J”“请点击倒向的数字2”；
+- 与参照字符比较：如“请点击小写l颜色一样的大写Q”“请点击绿色小写c朝向一样的数字4”“与 f 相同颜色的 r”“与 y 朝向相同的 r”；
+- 以上条件的任意组合，以及“最大/最小/最上/最下/最左/最右”等其它描述。
+必须严格按以下规则理解：
+1. “正向/侧向/倒向”描述的是字符在三维空间中的朝向，不是平面内歪一点：
+   - 正向：字符正面朝向观察者，正面宽而完整端正，只在右下边缘露出一小条3D厚度；
+   - 侧向：字符绕竖直轴侧转，正面被横向压窄变瘦，同时在一侧（多为右侧/右下）露出大块颜色更深的立体侧面，整个字像“侧着身”；
+   - 倒向：字符上下颠倒或背向观察者。
+   区分正向与侧向时，逐个候选比较“正面宽度”和“深色侧面占整个字身的比例”：深色侧面很宽、正面明显变窄的是侧向；正面宽正、深色侧面只是一条细边的是正向。不要凭感觉猜，也不要仅凭笔画轻微倾斜判为侧向。
+2. 参照关系：在“请点击 A 颜色一样/朝向一样的 B”里，A（或“与A…”中的A）是参照字符，B（“的”后面的字符）才是要点击的目标；参照字符本身不要点，除非题目明确要求。
+3. 颜色按色系判断（红/黄/蓝/绿/紫/橙/灰/粉/黑/白等）；同一颜色因3D光照在正面/侧面会有明暗差异，不要被明暗干扰。
+4. 英文字母严格区分大小写：R 和 r、F 和 f、Y 和 y 是完全不同的字符；形近字符也要分清（2/Z、1/l/I、0/O、5/S、6/G、8/B、p/q、b/d 等）。
+5. 同一字符出现多次时，必须用题目给出的颜色、大小写、朝向、位置等全部条件锁定唯一一个；点击点必须落在目标字符身上，不能点到紧邻的另一个副本或空白处。
+6. 若提示要求依次点击多个字符（如“请依次点击…”），只返回当前应该点击的下一个。
+输出要求：只输出一行 JSON，不要多余解释，x、y、box 都使用 0~1000 相对坐标（0,0 是截图左上角，1000,1000 是右下角），box 紧贴目标字符，x,y 为目标字符正面上的中心点：
+{"analysis": "题目要求…；各候选的情况比较…", "target": "目标字符（颜色/大小写/朝向/位置）", "x": 中心x, "y": 中心y, "box": [x1, y1, x2, y2]}"""
 
 
 def captcha_region(page):
@@ -673,6 +675,15 @@ def captcha_region(page):
     return {"x": 0, "y": 0, "width": width, "height": height, "instruction": "", "text": ""}
 
 
+def _vision_extra_body(settings):
+    """DashScope hybrid-thinking models: disable thinking for fast CAPTCHA solving."""
+    base = str(settings.get("api_base") or "").lower()
+    model = str(settings.get("model") or DEFAULT_VISION_MODEL).lower()
+    if "dashscope" in base and model.startswith(("qwen3.5", "qwen3.6", "qwen3.7", "qwen3.8")):
+        return {"enable_thinking": False}
+    return {}
+
+
 def vision_locate_captcha(image_bytes, instruction, settings, image_width, image_height,
                            page_text=""):
     """Ask an OpenAI-compatible vision model where to click."""
@@ -694,11 +705,17 @@ def vision_locate_captcha(image_bytes, instruction, settings, image_width, image
             ],
         }],
         "temperature": 0,
-        "max_tokens": 400,
+        "max_tokens": 700,
     }
-    response = requests.post(
-        _vision_chat_url(settings.get("api_base")), json=payload, timeout=(10, 60),
-        headers={"Authorization": "Bearer " + settings["api_key"]})
+    extra = _vision_extra_body(settings)
+    payload.update(extra)
+    url = _vision_chat_url(settings.get("api_base"))
+    headers = {"Authorization": "Bearer " + settings["api_key"]}
+    response = requests.post(url, json=payload, timeout=(10, 60), headers=headers)
+    if response.status_code == 400 and extra:
+        # Some compatible endpoints reject unknown fields such as enable_thinking.
+        fallback = {k: v for k, v in payload.items() if k not in extra}
+        response = requests.post(url, json=fallback, timeout=(10, 60), headers=headers)
     if response.status_code != 200:
         raise RuntimeError(f"视觉 API HTTP {response.status_code}: {response.text[:160]}")
     try:
@@ -711,7 +728,36 @@ def vision_locate_captcha(image_bytes, instruction, settings, image_width, image
     return point
 
 
-def auto_solve_captcha(page):
+def capture_captcha_png(page, clip):
+    """Capture the CAPTCHA region at 2x resolution so small glyphs stay legible."""
+    try:
+        offset = page.evaluate("() => ({x: window.scrollX || 0, y: window.scrollY || 0})") or {}
+        sx = float(offset.get("x") or 0)
+        sy = float(offset.get("y") or 0)
+        cdp = page.context.new_cdp_session(page)
+        try:
+            result = cdp.send("Page.captureScreenshot", {
+                "format": "png",
+                "clip": {
+                    "x": clip["x"] + sx, "y": clip["y"] + sy,
+                    "width": clip["width"], "height": clip["height"], "scale": 2,
+                },
+                "captureBeyondViewport": False,
+            })
+        finally:
+            try:
+                cdp.detach()
+            except Exception:
+                pass
+        data = result.get("data") if isinstance(result, dict) else None
+        if data:
+            return base64.b64decode(data)
+    except Exception:
+        pass
+    return page.screenshot(clip=clip, type="png", timeout=15000)
+
+
+def auto_solve_captcha(page, debug_dir=None):
     """Try up to AI_CAPTCHA_MAX_ATTEMPTS vision-guided clicks on the CAPTCHA."""
     settings = vision_settings()
     if not settings.get("api_key"):
@@ -721,13 +767,30 @@ def auto_solve_captcha(page):
         if not captcha_visible(page):
             return True
         print(f"CAPTCHA_AI_TRY:{attempt}", flush=True)
-        region = captcha_region(page)
+        # Wait until the refreshed CAPTCHA has rendered its instruction/image.
+        region = None
+        deadline = time.monotonic() + 4.0
+        while True:
+            region = captcha_region(page)
+            if region.get("instruction") or region.get("text"):
+                break
+            if time.monotonic() >= deadline:
+                break
+            page.wait_for_timeout(250)
+        page.wait_for_timeout(350)
+        region = captcha_region(page) or region
         clip = {"x": region["x"], "y": region["y"], "width": region["width"], "height": region["height"]}
         try:
-            shot = page.screenshot(clip=clip, type="png", timeout=15000)
+            shot = capture_captcha_png(page, clip)
         except Exception as exc:
             print(f"[Luogu] 自动验证码截图失败：{exc}", flush=True)
             return False
+        if debug_dir is not None:
+            try:
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / f"captcha_ai_{attempt}.png").write_bytes(shot)
+            except Exception:
+                pass
         try:
             point = vision_locate_captcha(shot, region.get("instruction") or "", settings,
                                           clip["width"], clip["height"],
@@ -738,18 +801,36 @@ def auto_solve_captcha(page):
         abs_x = clip["x"] + point["x"] / 1000.0 * clip["width"]
         abs_y = clip["y"] + point["y"] / 1000.0 * clip["height"]
         target = point.get("target") or "目标"
+        if debug_dir is not None:
+            try:
+                (debug_dir / f"captcha_ai_{attempt}.txt").write_text(
+                    f"instruction={region.get('instruction') or ''}\n"
+                    f"target={target}\nx={point.get('x')} y={point.get('y')}\n"
+                    f"click=({abs_x:.1f}, {abs_y:.1f}) clip={clip}\n",
+                    encoding="utf-8")
+            except Exception:
+                pass
         print(f"[Luogu] 视觉模型定位{target}：({abs_x:.0f}, {abs_y:.0f})，第 {attempt} 次点击", flush=True)
+        prev_instruction = region.get("instruction") or ""
         try:
             page.mouse.click(abs_x, abs_y)
         except Exception as exc:
             print(f"[Luogu] 自动点击失败：{exc}", flush=True)
             return False
-        page.wait_for_timeout(1600)
-        if not captcha_visible(page):
-            return True
-        page.wait_for_timeout(700)
-        if not captcha_visible(page):
-            return True
+        # Wait for the dialog to close (success) or for Yidun to refresh a new challenge.
+        for _ in range(15):
+            page.wait_for_timeout(200)
+            if not captcha_visible(page):
+                return True
+        try:
+            current = captcha_region(page)
+        except Exception:
+            current = {}
+        if (current.get("instruction") or "") == prev_instruction:
+            # Same text can be reused by a fresh challenge; give it time to finish loading.
+            page.wait_for_timeout(900)
+        else:
+            page.wait_for_timeout(400)
     return False
 
 
@@ -759,7 +840,8 @@ def captcha_visible(page):
     return visible(text) or frames.count() > 0
 
 
-def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds=None):
+def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds=None,
+                           debug_dir=None):
     """Keep the browser open while the user solves the CAPTCHA.
 
     ``wait_seconds == 0`` waits indefinitely until the CAPTCHA disappears (or the
@@ -771,7 +853,7 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
     if configured_captcha_auto():
         print("[Luogu] 自动验证码（实验性）已开启，正在尝试用视觉模型完成验证…", flush=True)
         try:
-            if auto_solve_captcha(page):
+            if auto_solve_captcha(page, debug_dir=debug_dir):
                 print("CAPTCHA_AI_SOLVED", flush=True)
                 print("CAPTCHA_SOLVED", flush=True)
                 print("[Luogu] 验证码已自动完成，继续提交…", flush=True)
@@ -966,7 +1048,7 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                             raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
                         captcha_resumes += 1
                         wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
-                                               wait_seconds=wait_seconds)
+                                               wait_seconds=wait_seconds, debug_dir=debug_dir)
                         continue
                     if skip_captcha:
                         raise LuoguLoginRequired("LUOGU_LOGIN_REQUIRED")
@@ -985,7 +1067,7 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                         raise LuoguCaptchaRequired("LUOGU_CAPTCHA_REQUIRED")
                     captcha_resumes += 1
                     wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
-                                           wait_seconds=wait_seconds)
+                                           wait_seconds=wait_seconds, debug_dir=debug_dir)
                     continue
                 ensure_code_mode(page)
                 if not re.search(rf"/problem/{re.escape(problem_id)}(?:$|[?#])", page.url):
@@ -1005,7 +1087,7 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                         raise
                     captcha_resumes += 1
                     wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
-                                           wait_seconds=wait_seconds)
+                                           wait_seconds=wait_seconds, debug_dir=debug_dir)
             status, raw_status, score, judge_time = wait_for_result(page, record_id)
             return {
                 "provider": "luogu-main", "submitted": True, "record_id": record_id,

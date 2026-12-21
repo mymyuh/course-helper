@@ -37,7 +37,7 @@ BATCH_RUNS = ROOT / "batch_runs"
 DEFAULT_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 DEFAULT_VISION_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-DEFAULT_VISION_MODEL = "qwen3-vl-plus"
+DEFAULT_VISION_MODEL = "qwen3.8-omni-flash"
 
 URL_RE = re.compile(r"(training|contest)/(\d+)")
 BARE_ID_RE = re.compile(r"^\s*(\d{6,})\s*$")
