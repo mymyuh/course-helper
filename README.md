@@ -82,13 +82,15 @@ API 配置保存在程序目录的 `config.json`（已加入 `.gitignore`，不�
 }
 ```
 
-## 下载可执行版（v1 最终版）
+## 下载可执行版（v2.0）
 
-在仓库的 **Releases** 页面下载（tag `v1`）：
-- `luogu-team-helper-v1-full.zip`：完整版，内置 g++，推荐大多数人使用（压缩包较大）。
-- `luogu-team-helper-v1-lite.zip`：轻量版，不含内置 g++，需要本机已有可用的 MinGW g++。
+在仓库的 **Releases** 页面下载（tag `v2.0`）：
+- `course-helper-v2.0-full.zip`：完整版，内置 g++，推荐大多数人使用（压缩包较大）。
+- `course-helper-v2.0-lite.zip`：轻量版，不含内置 g++，适合只使用池馆听力助手，或本机已有可用的 MinGW g++。
 
-解压后双击 `课业助手.exe`（保持整个文件夹完整，不要只移动 exe）。旧版 v1 压缩包内的 exe 仍名为 `洛谷团队作业助手.exe`。
+解压后进入 `课业助手` 文件夹，双击 `课业助手.exe`（保持整个文件夹完整，不要只移动 exe）。
+
+旧版 v1 仍可在 Releases 的 tag `v1` 下载（`luogu-team-helper-v1-full.zip` / `luogu-team-helper-v1-lite.zip`，exe 名为 `洛谷团队作业助手.exe`）。
 
 ## 致谢
 
