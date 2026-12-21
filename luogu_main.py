@@ -579,7 +579,8 @@ def record_ids(page):
 
 CAPTCHA_REGION_JS = r"""
 () => {
-  const keywords = ['请完成验证', '安全验证', '请点击', '请选择', '请选出', '请依次点击', '拖动'];
+  const keywords = ['请完成验证', '安全验证', '请点击', '请选择', '请选出', '请依次点击', '请找出', '拖动',
+                    '相同颜色', '朝向相同', '大小写', '颜色相同', '请从图中'];
   const hasBackgroundImage = (el) => {
     for (const node of [el, ...el.querySelectorAll('*')]) {
       const style = getComputedStyle(node);
@@ -610,22 +611,41 @@ CAPTCHA_REGION_JS = r"""
   const y = Math.max(0, Math.floor(best.r.top - pad));
   const x2 = Math.min(window.innerWidth, Math.ceil(best.r.right + pad));
   const y2 = Math.min(window.innerHeight, Math.ceil(best.r.bottom + pad));
-  const m = best.txt.match(/请(?:依次)?(?:点击|选择|选出)[^\n]{1,30}/);
+  let instruction = '';
+  const lines = best.txt.split(/\n+/).map(s => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (line.length <= 80 && /请|点击|选择|选出|找出|相同|不同|朝向|颜色|依次/.test(line)) {
+      instruction = line;
+      break;
+    }
+  }
+  if (!instruction) {
+    const m = best.txt.match(/请[^\n]{1,60}/);
+    instruction = m ? m[0] : '';
+  }
   return {x: x, y: y, width: Math.max(1, x2 - x), height: Math.max(1, y2 - y),
-          text: best.txt.slice(0, 300), instruction: m ? m[0] : ''};
+          text: best.txt.slice(0, 500), instruction: instruction};
 }
 """
 
-VISION_CAPTCHA_PROMPT = """这是网页上的人机验证弹窗截图。请先阅读图中的中文提示，提示可能是以下任意一种：
-- 直接指定颜色、大小写或字符（例如“请点击红色大写R”）；
-- 指定与图中另一个字符的关系，例如“与 f 相同颜色的 r”、“与 y 朝向相同的 r”；
-- 上述条件的组合（例如“与 f 相同颜色的大写 R”、“与 y 朝向相同的蓝色 r”）。
-请先找到提示中提到的参照字符，确认它的颜色或朝向，再根据整条提示在图中找到唯一符合全部条件的目标字符。
+VISION_CAPTCHA_PROMPT = """这是网页上的人机验证弹窗截图。图中会有一段中文提示，说明要点击哪个字符。
+提示的措辞、涉及的字符和条件都不固定，可能是任意字符（任意大小写英文字母、数字、汉字、符号），
+也可能是任意形式的描述，例如但不限于：
+- 直接指定颜色、大小写或字符（如“请点击红色大写R”“点击蓝色数字7”“点击最小的字母”）；
+- 指定与图中另一个字符的关系（如“与 f 相同颜色的 r”“与 y 朝向相同的 r”“与 M 大小写相同的 k”），
+  参照字符和目标是哪个字母/是否大小写都可能变化；
+- 上述条件的组合（如“与 f 相同颜色的大写 R”“与 y 朝向相同的蓝色 r”）。
+请完全以图中实际写出的提示为准，不要假设字符一定来自某个固定集合（例如不要默认只有 R、r、F、f、Y、y）。
+特别注意：
+- 英文字母严格区分大小写：R 和 r 是两个不同的字符，f 和 F、y 和 Y 同理，绝不能混用；
+- 参照字符（与…相同…）本身不是要点击的目标，除非提示明确要求点击它；
+- “颜色相同/不同”“朝向相同/不同”“大小写相同/不同”都是独立条件，需要逐个核对；
+- 若提示要求按顺序点击多个字符（如“请依次点击…”），只返回当前应该点击的下一个字符。
 要求：
 1. 颜色、大小写、字符形状、朝向（倾斜方向）都必须与提示完全匹配；
 2. 返回 0 到 1000 的相对坐标（0,0 是截图左上角，1000,1000 是右下角）；
 3. 如果能确定目标字符的外接框，请一并给出框的左上角和右下角；
-4. 只输出一行 JSON，不要任何解释：{"x": 中心x, "y": 中心y, "box": [x1, y1, x2, y2], "target": "提示要求点击的目标及简要理由"}"""
+4. 只输出一行 JSON，不要任何解释：{"target": "提示要求点击的目标字符及简要理由", "x": 中心x, "y": 中心y, "box": [x1, y1, x2, y2]}"""
 
 
 def captcha_region(page):
@@ -653,14 +673,17 @@ def captcha_region(page):
     return {"x": 0, "y": 0, "width": width, "height": height, "instruction": "", "text": ""}
 
 
-def vision_locate_captcha(image_bytes, instruction, settings, image_width, image_height):
+def vision_locate_captcha(image_bytes, instruction, settings, image_width, image_height,
+                           page_text=""):
     """Ask an OpenAI-compatible vision model where to click."""
     if not settings.get("api_key"):
         raise RuntimeError("未配置视觉 API Key")
     encoded = base64.b64encode(image_bytes).decode("ascii")
     prompt = VISION_CAPTCHA_PROMPT
-    if instruction:
-        prompt += f"\n图中的提示文字：{instruction}"
+    if page_text:
+        prompt += f"\n页面识别到的文字（供参考，以截图为准）：{page_text}"
+    elif instruction:
+        prompt += f"\n页面识别到的提示文字：{instruction}"
     payload = {
         "model": settings.get("model") or DEFAULT_VISION_MODEL,
         "messages": [{
@@ -671,7 +694,7 @@ def vision_locate_captcha(image_bytes, instruction, settings, image_width, image
             ],
         }],
         "temperature": 0,
-        "max_tokens": 300,
+        "max_tokens": 400,
     }
     response = requests.post(
         _vision_chat_url(settings.get("api_base")), json=payload, timeout=(10, 60),
@@ -684,7 +707,7 @@ def vision_locate_captcha(image_bytes, instruction, settings, image_width, image
         raise RuntimeError(f"视觉 API 返回格式异常: {response.text[:160]}") from exc
     point = parse_vision_point(content, image_width, image_height)
     raw = point.get("raw") or {}
-    point["target"] = str(raw.get("target") or "")[:40]
+    point["target"] = str(raw.get("target") or "")[:60]
     return point
 
 
@@ -707,7 +730,8 @@ def auto_solve_captcha(page):
             return False
         try:
             point = vision_locate_captcha(shot, region.get("instruction") or "", settings,
-                                          clip["width"], clip["height"])
+                                          clip["width"], clip["height"],
+                                          page_text=region.get("instruction") or region.get("text") or "")
         except Exception as exc:
             print(f"[Luogu] 视觉模型识别失败：{exc}", flush=True)
             return False
