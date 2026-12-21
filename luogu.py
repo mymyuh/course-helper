@@ -62,14 +62,37 @@ def validate_problem_id(problem_id):
 def fetch_problem(problem_id, contest_id=None):
     problem_id = problem_id.upper()
     validate_problem_id(problem_id)
-    source_url = f"https://www.luogu.com.cn/problem/{problem_id}"
+    urls = []
     if contest_id:
-        source_url += f"?contestId={contest_id}"
-    try:
-        response = requests.get(source_url, headers=HEADERS, timeout=(10, 30))
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        raise LuoguError("FETCH_FAILED", str(exc)) from exc
+        urls.append(f"https://www.luogu.com.cn/problem/{problem_id}?contestId={contest_id}")
+    urls.append(f"https://www.luogu.com.cn/problem/{problem_id}")
+    response = None
+    source_url = urls[-1]
+    last_error = None
+    # Contest-scoped pages require a logged-in browser session; the statement itself is
+    # public, so fall back to the plain problem URL when the contest URL rejects us.
+    for index, url in enumerate(urls):
+        try:
+            candidate = requests.get(url, headers=HEADERS, timeout=(10, 30))
+        except requests.RequestException as exc:
+            last_error = exc
+            continue
+        if candidate.status_code in (401, 403, 404):
+            last_error = requests.HTTPError(
+                f"{candidate.status_code} Client Error for url: {url}", response=candidate)
+            continue
+        try:
+            candidate.raise_for_status()
+        except requests.RequestException as exc:
+            last_error = exc
+            continue
+        response = candidate
+        source_url = url
+        if index > 0 and contest_id:
+            print(f"[Problem] contest page requires login; fetched public statement: {url}")
+        break
+    if response is None:
+        raise LuoguError("FETCH_FAILED", str(last_error))
 
     parser = ContextParser()
     parser.feed(response.text)

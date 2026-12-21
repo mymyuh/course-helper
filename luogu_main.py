@@ -263,15 +263,17 @@ def open_submission_form(page, problem_id, contest_id=None):
         page.get_by_role("link", name=re.compile(r"^(提交答案|提交|提交代码|Submit)$", re.I)),
         page.get_by_text(re.compile(r"^(提交答案|提交|提交代码)$")),
     ]
-    for candidate in candidates:
-        entry = last_visible(candidate)
-        if entry is not None:
-            name = " ".join(entry.inner_text().split())
-            entry.click()
-            page.wait_for_timeout(800)
-            if "#submit" not in page.url:
-                raise MainSiteError("Submission entry did not open the submit area.")
-            return name
+    for attempt in range(24):
+        for candidate in candidates:
+            entry = last_visible(candidate)
+            if entry is not None:
+                name = " ".join(entry.inner_text().split())
+                entry.click()
+                page.wait_for_timeout(800)
+                if "#submit" not in page.url:
+                    raise MainSiteError("Submission entry did not open the submit area.")
+                return name
+        page.wait_for_timeout(500)
     raise MainSiteError("Could not locate the problem submission entry.")
 
 
