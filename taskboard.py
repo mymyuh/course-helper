@@ -99,8 +99,14 @@ def split_tid(tid):
 
 
 def parse_accepted_marker(output):
-    """Extract problem IDs marked accepted on the logged-in Luogu training/contest page."""
+    """Extract accepted problem IDs emitted by fetch_training.
+
+    Returns (accepted_set, marker_found).  For contests the list contains only
+    problems accepted by a submission inside that contest; for trainings it is
+    the account-wide accepted status from the training page.
+    """
     accepted = set()
+    found = False
     for raw in (output or "").splitlines():
         line = raw.strip()
         if not line.startswith(LUOGU_ACCEPTED_MARKER):
@@ -111,11 +117,12 @@ def parse_accepted_marker(output):
         except Exception:
             continue
         if isinstance(values, list):
+            found = True
             for value in values:
                 pid = str(value or "").strip().upper()
                 if pid:
                     accepted.add(pid)
-    return accepted
+    return accepted, found
 
 
 def normalize_captcha_wait(value, default=DEFAULT_CAPTCHA_WAIT):
@@ -542,6 +549,19 @@ class Board:
                 out.append(tid)
         return out
 
+    def _contest_state_needs_recheck(self, tid):
+        """Old versions stored global AC of a contest problem as contest completion.
+
+        Those entries carry source='luogu' in a contest bucket; they must be
+        re-checked against contest-scoped submission records.
+        """
+        if not str(tid).startswith("contest:"):
+            return False
+        with self.lock:
+            bucket = self.progress.get(tid) or {}
+            return any(isinstance(info, dict) and info.get("source") == "luogu"
+                       for info in bucket.values())
+
     # ---------- periodic scan ----------
     def scan(self):
         ids = self.parse_book()
@@ -567,10 +587,15 @@ class Board:
                     "finished_at": st.get("time") or "",
                 }
                 if st.get("status") == "DONE" and row["total"]:
-                    row.update(status="done", done=row["total"],
-                               ac=row["ac"] or row["total"],
-                               failed=row["failed"],
-                               detail=st.get("detail") or "")
+                    if self._contest_state_needs_recheck(tid):
+                        row.update(status="pending", ac=0, failed=0,
+                                   detail="检测到旧版本误把其他题单的 AC 当成比赛完成，正在重新核对本场比赛提交记录…")
+                        log(f"[{tid}] 旧比赛完成记录需要重新核对，已排队重新运行")
+                    else:
+                        row.update(status="done", done=row["total"],
+                                   ac=row["ac"] or row["total"],
+                                   failed=row["failed"],
+                                   detail=st.get("detail") or "")
                 self.rows[tid] = row
             for tid in list(self.rows):
                 if tid not in ids and tid != self.running:
@@ -721,6 +746,7 @@ class Board:
         bench = None
         last_err = "题目列表展开失败"
         luogu_accepted = set()
+        luogu_accepted_found = False
         for attempt in range(1, 4):
             if self.stop_requested:
                 return True
@@ -755,7 +781,7 @@ class Board:
             log(f"expand {tid} attempt {attempt}: rc={rc} bench={bench} "
                 f"stdout={out[:300]!r} stderr={err[:300]!r}")
             if rc == 0 and bench is not None and bench.is_file():
-                luogu_accepted = parse_accepted_marker(out)
+                luogu_accepted, luogu_accepted_found = parse_accepted_marker(out)
                 break
             lines = (err or out or "").strip().splitlines()
             last_err = lines[-1] if lines else f"{label}展开失败"
@@ -779,26 +805,66 @@ class Board:
         prefix = f"{'contest' if kind == 'contest' else 'training'}_{source_id}_"
         if name.startswith(prefix):
             name = name[len(prefix):]
-        # Problems already accepted on the logged-in Luogu account (including ones the
-        # user solved manually on the website) count as completed too.
+        # Determine which problems are already completed.
+        # - Training lists: account-wide accepted status (manual solves included).
+        # - Contests: only AC submissions made inside this contest count, otherwise a
+        #   problem already AC'd in another training list would never get submitted here.
         accepted_in_bench = {pid for pid in problem_ids if pid in luogu_accepted}
+        extra_label = "本场比赛" if kind == "contest" else "洛谷账号"
         newly_detected = set()
-        if accepted_in_bench:
-            for pid in sorted(accepted_in_bench):
-                if self._mark_problem_ac(tid, pid, source="luogu", save=False):
-                    newly_detected.add(pid)
-            if newly_detected:
-                self._save_progress()
+        if kind == "contest":
+            with self.lock:
+                bucket = self.progress.setdefault(tid, {})
+                dirty = False
+                if luogu_accepted_found:
+                    stale = [pid for pid, info in list(bucket.items())
+                             if isinstance(info, dict) and info.get("status") == "OJ_AC"
+                             and pid not in accepted_in_bench and info.get("source") == "luogu"]
+                    for pid in stale:
+                        bucket.pop(pid, None)
+                        dirty = True
+                    for pid in sorted(accepted_in_bench):
+                        entry = bucket.get(pid)
+                        if not entry or entry.get("status") != "OJ_AC":
+                            bucket[pid] = {"status": "OJ_AC", "time": now_str(),
+                                           "record_id": "", "source": "contest"}
+                            newly_detected.add(pid)
+                            dirty = True
+                        elif entry.get("source") == "luogu":
+                            entry["source"] = "contest"
+                            dirty = True
+                if dirty:
+                    self._save_progress()
+                if luogu_accepted_found:
+                    completed_in_bench = accepted_in_bench
+                else:
+                    completed_ids = {pid for pid, info in bucket.items()
+                                     if isinstance(info, dict) and info.get("status") == "OJ_AC"
+                                     and info.get("source") != "luogu"}
+                    completed_in_bench = {pid for pid in problem_ids if pid in completed_ids}
+            if accepted_in_bench:
+                suffix = f"（新识别 {len(newly_detected)} 题）" if newly_detected else ""
+                log(f"[{tid}] 本场比赛内已通过 {len(accepted_in_bench)} 题{suffix}: "
+                    f"{', '.join(sorted(accepted_in_bench))}")
+        else:
+            if accepted_in_bench:
+                for pid in sorted(accepted_in_bench):
+                    if self._mark_problem_ac(tid, pid, source="luogu", save=False):
+                        newly_detected.add(pid)
+                if newly_detected:
+                    self._save_progress()
                 log(f"[{tid}] 洛谷账号已通过 {len(accepted_in_bench)} 题"
-                    f"（新识别 {len(newly_detected)} 题）: {', '.join(sorted(accepted_in_bench))}")
-        completed_ids = self._completed_ids(tid)
-        completed_in_bench = {pid for pid in problem_ids if pid in completed_ids}
+                    + (f"（新识别 {len(newly_detected)} 题）" if newly_detected else "")
+                    + f": {', '.join(sorted(accepted_in_bench))}")
+            completed_ids = self._completed_ids(tid)
+            completed_in_bench = {pid for pid in problem_ids if pid in completed_ids}
         if total == 0:
             self._update(tid, name=name, total=0, status="failed",
                          detail=f"{label}里没有题目", finished_at=now_str())
             return False
         if problem_ids and len(completed_in_bench) >= len(problem_ids):
-            extra = f"，含洛谷账号已通过 {len(accepted_in_bench)} 题" if accepted_in_bench else ""
+            extra = (f"，含{extra_label}已通过 {len(accepted_in_bench)} 题"
+                     if accepted_in_bench else "")
             detail = f"全部 {total} 题已完成（AC{extra}），无需重复作答"
             ts = now_str()
             self._update(tid, name=name, total=total, done=total, ac=total, failed=0,
@@ -816,7 +882,8 @@ class Board:
         if completed_in_bench:
             first_order, first_pid = next(
                 (i, pid) for i, pid in enumerate(problem_ids, 1) if pid not in completed_in_bench)
-            extra = f"，含洛谷账号已通过 {len(accepted_in_bench)} 题" if accepted_in_bench else ""
+            extra = (f"，含{extra_label}已通过 {len(accepted_in_bench)} 题"
+                     if accepted_in_bench else "")
             initial_detail = (f"检测到 {len(completed_in_bench)}/{total} 题已完成（AC{extra}），"
                               f"从第 {first_order} 题 {first_pid} 开始继续…")
             log(f"[{tid}] {initial_detail}")

@@ -106,9 +106,81 @@ LOGIN_HINT = "洛谷账号未登录或登录已失效：请回到软件点「登
 CAPTCHA_HINT = "洛谷弹出验证码/安全验证：请在弹出的浏览器窗口中完成验证后重试。"
 
 
+CONTEST_RECORDS_JS = """async (url) => {
+    const r = await fetch(url, {credentials: 'include', headers: {'x-lentille-request': 'content-only'}});
+    if (!r.ok) return {__error: r.status};
+    const j = await r.json();
+    const recs = (j && j.data && j.data.records) || {};
+    return {
+        count: recs.count || 0,
+        result: (recs.result || []).map(x => ({
+            status: x.status,
+            pid: x.problem ? x.problem.pid : null,
+            contest: x.contest ? x.contest.id : null,
+        })),
+    };
+}"""
+
+
+def fetch_contest_accepted(page, uid, contest_id):
+    """Read contest-scoped AC records of the logged-in user.
+
+    Returns (set_of_accepted_pids, ok).  Only submissions made inside this
+    contest count: a problem the user already AC'd in a training list shows up
+    as globally accepted on the contest page, but has no contest submission
+    record and must still be submitted here.
+    """
+    accepted = set()
+    total = None
+    fetched = 0
+    page_no = 1
+    while page_no <= 50:
+        url = (f"https://www.luogu.com.cn/record/list?user={uid}&contestId={contest_id}"
+               f"&page={page_no}&_contentOnly=1")
+        payload = None
+        for attempt in range(1, 4):
+            try:
+                payload = page.evaluate(CONTEST_RECORDS_JS, url)
+            except Exception as exc:  # noqa: BLE001
+                payload = None
+                print(f"[比赛] {contest_id} 读取比赛提交记录失败（{exc}），重试…",
+                      file=sys.stderr, flush=True)
+            if isinstance(payload, dict) and isinstance(payload.get("result"), list):
+                break
+            payload = None
+            try:
+                page.wait_for_timeout(800 * attempt)
+            except Exception:
+                pass
+        if payload is None:
+            return accepted, False
+        result = payload.get("result") or []
+        if total is None:
+            try:
+                total = int(payload.get("count") or 0)
+            except (TypeError, ValueError):
+                total = 0
+        for item in result:
+            if not isinstance(item, dict):
+                continue
+            try:
+                status = int(item.get("status"))
+            except (TypeError, ValueError):
+                status = -1
+            pid = str(item.get("pid") or "").strip().upper()
+            cid = item.get("contest")
+            if status == 12 and pid and (cid is None or str(cid) == str(contest_id)):
+                accepted.add(pid)
+        fetched += len(result)
+        if not result or fetched >= total:
+            break
+        page_no += 1
+    return accepted, True
+
+
 def fetch_via_browser(kind, source_id):
     """Open the training/contest page with the persistent logged-in profile."""
-    from luogu_main import (captcha_visible, login_detected, open_context,
+    from luogu_main import (captcha_visible, current_user, login_detected, open_context,
                             playwright_api, require_gui)
     require_gui()
     sync_playwright = playwright_api()
@@ -150,9 +222,20 @@ def fetch_via_browser(kind, source_id):
             error = _page_error(html, kind, source_id)
             if error and not _has_list_data(html, kind):
                 raise RuntimeError(error)
+            info = parse_source_html(html, source_id, kind=kind)
+            if kind == "contest":
+                user = current_user(page)
+                uid = user.get("uid") if isinstance(user, dict) else None
+                accepted, ok = (fetch_contest_accepted(page, uid, source_id)
+                                if uid else (set(), False))
+                if not ok:
+                    print(f"[比赛] {source_id} 无法确认本场比赛的提交记录，"
+                          f"本次不跳过比赛题目", file=sys.stderr, flush=True)
+                    accepted = set()
+                info["accepted"] = [pid for pid in info["pids"] if pid in accepted]
         finally:
             context.close()
-    return parse_source_html(html, source_id, kind=kind)
+    return info
 
 
 def fetch_contest_via_browser(contest_id):
@@ -220,10 +303,6 @@ def parse_source_html(html, source_id, kind="training"):
             if PID_RE.fullmatch(pid):
                 if pid not in pids:
                     pids.append(pid)
-                    is_accepted = bool(problem.get("accepted") if "accepted" in problem
-                                       else item.get("accepted"))
-                    if is_accepted:
-                        accepted.append(pid)
             elif pid:
                 skipped.append(pid)
         header_count = contest.get("problemCount")
