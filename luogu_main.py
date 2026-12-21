@@ -28,6 +28,8 @@ DEFAULT_VISION_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_VISION_MODEL = "qwen3.8-omni-flash"
 AI_CAPTCHA_MAX_ATTEMPTS = 5
 MAX_SUBMIT_RESUBMITS = 5
+RATE_LIMIT_DEFAULT_WAIT_SEC = 180
+MAX_RATE_LIMIT_WAITS = 3
 
 
 class MainSiteError(Exception):
@@ -49,6 +51,14 @@ class LuoguLoginRequired(MainSiteError):
 class LuoguResubmitRequired(MainSiteError):
     """Submission was rejected (e.g. captcha verification failed); submit again."""
     pass
+
+
+class LuoguRateLimitRequired(MainSiteError):
+    """Luogu rejected the submission as too frequent; wait and submit again."""
+
+    def __init__(self, message="", wait_seconds=RATE_LIMIT_DEFAULT_WAIT_SEC):
+        super().__init__(message)
+        self.wait_seconds = wait_seconds
 
 
 def _read_app_config():
@@ -925,6 +935,22 @@ def is_captcha_failure_popup(text):
             or "300(" in lower or ("验证码" in (text or "") and "失败" in (text or "")))
 
 
+def is_rate_limit_popup(text):
+    return bool(re.search(
+        r"(提交过于频繁|提交太频繁|提交频率(?:过高|过快)|操作过于频繁|请过\s*\d+\s*(?:分钟|秒)\s*后?再)",
+        text or ""))
+
+
+def parse_rate_limit_wait(text, default=RATE_LIMIT_DEFAULT_WAIT_SEC):
+    match = re.search(r"(\d+)\s*分钟", text or "")
+    if match:
+        seconds = int(match.group(1)) * 60
+    else:
+        match = re.search(r"(\d+)\s*秒", text or "")
+        seconds = int(match.group(1)) if match else default
+    return max(1, min(seconds, 3600))
+
+
 def _handle_submit_popup(page):
     """Dismiss a '提交失败' popup. Return True if it was a captcha verification failure."""
     text = dismiss_submit_popup(page)
@@ -932,6 +958,8 @@ def _handle_submit_popup(page):
         return False
     if is_captcha_failure_popup(text):
         raise LuoguResubmitRequired(text)
+    if is_rate_limit_popup(text):
+        raise LuoguRateLimitRequired(text, parse_rate_limit_wait(text))
     raise MainSiteError(f"MAIN_SUBMIT_FAILED: {text[:200]}")
 
 
@@ -973,6 +1001,8 @@ def wait_for_human_captcha(page, problem_id, digest, resume_number, wait_seconds
                 return True
             print("CAPTCHA_AI_FAILED", flush=True)
             print(f"[Luogu] 自动验证码 {AI_CAPTCHA_MAX_ATTEMPTS} 次均未通过，改为手动输入…", flush=True)
+        except LuoguRateLimitRequired:
+            raise
         except LuoguResubmitRequired:
             print("CAPTCHA_AI_FAILED", flush=True)
             raise
@@ -1049,11 +1079,12 @@ def wait_for_record(page, previous_ids):
             return match.group(1)
         try:
             body = page.inner_text("body")
+            if is_rate_limit_popup(body):
+                raise LuoguRateLimitRequired("提交过于频繁", parse_rate_limit_wait(body))
             for needle, message in (
                 ("比赛已结束", "比赛已结束，无法提交"),
                 ("竞赛已结束", "比赛已结束，无法提交"),
                 ("未报名", "当前账号未报名该比赛，无法提交"),
-                ("提交过于频繁", "提交过于频繁，请稍后再试"),
             ):
                 if needle in body:
                     raise MainSiteError(f"MAIN_SUBMIT_FAILED: {message}")
@@ -1163,13 +1194,14 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
             page = context.pages[0] if context.pages else context.new_page()
             captcha_resumes = 0
             resubmit_rounds = 0
+            rate_limit_waits = 0
 
             def handle_resubmit(exc):
                 nonlocal resubmit_rounds, captcha_resumes
                 resubmit_rounds += 1
                 if resubmit_rounds > MAX_SUBMIT_RESUBMITS:
                     raise MainSiteError(
-                        f"MAIN_SUBMIT_FAILED: 验证码校验连续失败 {resubmit_rounds} 次，已停止重试") from exc
+                        f"MAIN_SUBMIT_FAILED: 验证码校验未通过 {resubmit_rounds} 次，已停止重试") from exc
                 print(f"CAPTCHA_RETRY:{resubmit_rounds}", flush=True)
                 print(f"[Luogu] 验证码校验未通过（{str(exc)[:120]}），正在重新提交…", flush=True)
                 captcha_resumes = 0
@@ -1177,6 +1209,41 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                     page.wait_for_timeout(1200)
                 except Exception:
                     pass
+
+            def handle_rate_limit(exc):
+                nonlocal rate_limit_waits, captcha_resumes
+                rate_limit_waits += 1
+                if rate_limit_waits > MAX_RATE_LIMIT_WAITS:
+                    raise MainSiteError(
+                        f"MAIN_SUBMIT_FAILED: 提交过于频繁，等待重新提交 {rate_limit_waits} 次后仍未成功") from exc
+                try:
+                    wait_sec = int(getattr(exc, "wait_seconds", RATE_LIMIT_DEFAULT_WAIT_SEC))
+                except (TypeError, ValueError):
+                    wait_sec = RATE_LIMIT_DEFAULT_WAIT_SEC
+                wait_sec = max(1, wait_sec)
+                captcha_resumes = 0
+                print(f"SUBMIT_RATE_LIMIT:{wait_sec}", flush=True)
+                print(f"[Luogu] 洛谷提示提交过于频繁（{str(exc)[:160]}），"
+                      f"已自动点确定，等待 {wait_sec} 秒后重新提交（第 {rate_limit_waits} 次）…", flush=True)
+                deadline = time.monotonic() + wait_sec
+                last_reported = None
+                while True:
+                    remaining = max(0, int(round(deadline - time.monotonic())))
+                    if remaining <= 0:
+                        break
+                    if remaining != last_reported:
+                        last_reported = remaining
+                        print(f"SUBMIT_RATE_WAIT:{remaining}", flush=True)
+                    try:
+                        page.wait_for_timeout(1000)
+                    except Exception as exc2:
+                        message = str(exc2).lower()
+                        if "closed" in message or "target closed" in message:
+                            raise MainSiteError(
+                                "MAIN_SUBMIT_FAILED: 等待提交冷却时浏览器窗口被关闭") from exc2
+                        time.sleep(0.5)
+                print("SUBMIT_RATE_RETRY", flush=True)
+                print("[Luogu] 提交冷却等待结束，正在重新提交…", flush=True)
 
             while True:
                 page.goto(HOME_URL, wait_until="domcontentloaded", timeout=30000)
@@ -1188,6 +1255,8 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                         try:
                             wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
                                                    wait_seconds=wait_seconds, debug_dir=debug_dir)
+                        except LuoguRateLimitRequired as exc:
+                            handle_rate_limit(exc)
                         except LuoguResubmitRequired as exc:
                             handle_resubmit(exc)
                         continue
@@ -1210,6 +1279,8 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                     try:
                         wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
                                                wait_seconds=wait_seconds, debug_dir=debug_dir)
+                    except LuoguRateLimitRequired as exc:
+                        handle_rate_limit(exc)
                     except LuoguResubmitRequired as exc:
                         handle_resubmit(exc)
                     continue
@@ -1226,6 +1297,8 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                 try:
                     record_id = wait_for_record(page, previous_ids)
                     break
+                except LuoguRateLimitRequired as exc:
+                    handle_rate_limit(exc)
                 except LuoguCaptchaRequired:
                     if skip_captcha:
                         raise
@@ -1233,6 +1306,8 @@ def submit_and_wait(problem_id, code, debug_dir, skip_captcha=False, contest_id=
                     try:
                         wait_for_human_captcha(page, problem_id, digest, captcha_resumes,
                                                wait_seconds=wait_seconds, debug_dir=debug_dir)
+                    except LuoguRateLimitRequired as exc:
+                        handle_rate_limit(exc)
                     except LuoguResubmitRequired as exc:
                         handle_resubmit(exc)
                 except LuoguResubmitRequired as exc:

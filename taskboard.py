@@ -43,6 +43,8 @@ URL_RE = re.compile(r"(training|contest)/(\d+)")
 BARE_ID_RE = re.compile(r"^\s*(\d{6,})\s*$")
 PROG_RE = re.compile(r"\[(\d+)/(\d+)\]\s+(\S+)")
 CAPTCHA_WAIT_RE = re.compile(r"CAPTCHA_WAIT:(\d+|INF)")
+SUBMIT_RATE_LIMIT_RE = re.compile(r"SUBMIT_RATE_LIMIT:(\d+)")
+SUBMIT_RATE_WAIT_RE = re.compile(r"SUBMIT_RATE_WAIT:(\d+)")
 RESULT_RE = re.compile(r"^\[Result\]\s+(.+?)\s*$")
 FAIL_WITH_REASON_RE = re.compile(r"^FAIL\s*\((.+)\)$")
 DEFAULT_CAPTCHA_WAIT = 60
@@ -693,6 +695,19 @@ class Board:
                                  detail=f"正在做第 {idx}/{total_cur} 题 {pid}")
                     continue
                 captcha_wait = CAPTCHA_WAIT_RE.search(line)
+                submit_rate_limit = SUBMIT_RATE_LIMIT_RE.search(line)
+                if submit_rate_limit:
+                    seconds = int(submit_rate_limit.group(1))
+                    self._update(tid, detail=f"提交过于频繁，已自动点“确定”，等待 {seconds // 60:02d}:{seconds % 60:02d} 后自动重新提交…")
+                    continue
+                submit_rate_wait = SUBMIT_RATE_WAIT_RE.search(line)
+                if submit_rate_wait:
+                    seconds = int(submit_rate_wait.group(1))
+                    self._update(tid, detail=f"提交过于频繁，等待中：剩余 {seconds // 60:02d}:{seconds % 60:02d} 后自动重新提交…")
+                    continue
+                if "SUBMIT_RATE_RETRY" in line:
+                    self._update(tid, detail="提交冷却等待结束，正在重新提交…")
+                    continue
                 if "CAPTCHA_RETRY" in line:
                     raw = line.split("CAPTCHA_RETRY", 1)[1].lstrip(":").strip()
                     suffix = f"（第 {raw} 次）" if raw.isdigit() else ""
